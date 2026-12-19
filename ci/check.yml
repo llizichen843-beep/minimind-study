@@ -13,3 +13,4 @@ jobs:
       - run: python3 scripts/check_links.py
       - run: python3 scripts/check_records.py
       - run: python3 -m unittest discover -s tests -v
+      - run: python3 scripts/run_experiment.py dry-run --config configs/example-smoke.json

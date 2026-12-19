@@ -14,12 +14,21 @@
   且「随机种子」节须给出数值或明确写「不适用」。
 - 旧记录（规范出台前的叙事体记录）不做严格拦截；其字段缺口由 --legacy-report
   如实列出，待补信息不替作者编造。
+- configs/*.json 实验配置按 run_experiment 的 schema 严格校验（必填、类型、
+  占位符拦截、未知字段、seed 与 {token} 规则）；templates/experiment-config.json
+  只查结构与类型、允许占位符（模板本身），缺失时由文档链接检查兜底拦截。
+- scripts/*.py 必须能通过 Python 语法解析。
 """
 
+import ast
+import json
 import re
 import sys
 from pathlib import Path
 from urllib.parse import unquote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_experiment as rex  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX = ROOT / "docs" / "索引与结论汇总.md"
@@ -114,9 +123,46 @@ def is_strict_record(path: Path, root: Path) -> bool:
     return STRICT_MARKER in head and "experiment-record-template" not in head
 
 
+def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
+    """校验实验配置（configs/ 严格、模板查结构）与 scripts/*.py 语法。"""
+    problems: list[str] = []
+    stats = {"configs": 0, "scripts": 0}
+
+    config_template = root / "templates" / "experiment-config.json"
+    if config_template.exists():
+        try:
+            data = json.loads(config_template.read_text(encoding="utf-8"))
+            problems += rex.validate_config(
+                data, label="templates/experiment-config.json", template=True)
+        except json.JSONDecodeError as exc:
+            problems.append(f"templates/experiment-config.json：不是合法 JSON（{exc}）")
+
+    configs_dir = root / "configs"
+    if configs_dir.is_dir():
+        for config_file in sorted(configs_dir.glob("*.json")):
+            stats["configs"] += 1
+            label = str(config_file.relative_to(root))
+            try:
+                data = json.loads(config_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                problems.append(f"{label}：不是合法 JSON（{exc}）")
+                continue
+            problems += rex.validate_config(data, label=label)
+
+    scripts_dir = root / "scripts"
+    if scripts_dir.is_dir():
+        for script in sorted(scripts_dir.glob("*.py")):
+            stats["scripts"] += 1
+            try:
+                ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+            except SyntaxError as exc:
+                problems.append(f"{script.relative_to(root)}：Python 语法错误（{exc}）")
+    return problems, stats
+
+
 def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     problems: list[str] = []
-    stats = {"links": 0, "docs": 0, "strict": 0}
+    stats = {"links": 0, "docs": 0, "strict": 0, "configs": 0, "scripts": 0}
 
     md_files = [root / "README.md"]
     for sub in ("docs", "templates"):
@@ -156,6 +202,10 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
             label = str(md_file.relative_to(root))
             problems += validate_record_text(md_file.read_text(encoding="utf-8"), label)
 
+    config_problems, config_stats = check_configs_and_scripts(root)
+    problems += config_problems
+    stats.update(config_stats)
+
     return problems, stats
 
 
@@ -184,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(
         f"检查通过：{stats['links']} 条相对链接全部有效，docs/ 共 {stats['docs']} 篇"
-        f"（含索引页）均已索引，模板必填节齐全，严格记录 {stats['strict']} 篇全部合格。"
+        f"（含索引页）均已索引，模板必填节齐全，严格记录 {stats['strict']} 篇全部合格，"
+        f"实验配置 {stats['configs']} 份与脚本 {stats['scripts']} 个校验通过。"
     )
     return 0
 
