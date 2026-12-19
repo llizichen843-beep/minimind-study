@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "name": "<实验名-slug，如 sft-balanced-v2>",
+  "purpose": "<要回答的问题；预期；只改了哪个变量、对照组是什么>",
+  "description": "<可选：一句话说明>",
+  "cwd": "<工作目录，相对本配置文件所在目录，如 .. 或 ../minimind/trainer>",
+  "command": [
+    "<完整命令 argv，如 python3>",
+    "<脚本>",
+    "--seed",
+    "{seed}"
+  ],
+  "seed": 42,
+  "seed_note": "<种子作用在哪几处、是否每题/每轮重置；seed 为 null 时写无随机性理由>",
+  "inputs": [
+    "<输入数据/权重路径，相对 cwd；可为空数组>"
+  ],
+  "outputs": [
+    "<产物路径，相对 cwd，可用 {output_dir}/xxx；可为空数组>"
+  ],
+  "packages": [
+    "torch",
+    "transformers",
+    "numpy"
+  ],
+  "env_record": [
+    "CUDA_VISIBLE_DEVICES"
+  ],
+  "upstream": {
+    "repo": "https://github.com/jingyaogong/minimind",
+    "commit": "<上游 commit SHA；未知填 null 并在记录里标待补，不编造>"
+  },
+  "upstream_dir": "<可选：本地上游检出目录，相对配置目录；运行时自动采集 HEAD 与未提交改动数；不用填 null>",
+  "data": {
+    "source": "<数据集名/地址/版本或下载日期；未知填 null>",
+    "description": "<切片规则与规模实测，写到别人能照着切出同一份>"
+  },
+  "hyperparameters": {
+    "<参数名>": "<值；与脚本默认值不同的逐项写清>"
+  },
+  "timeout_seconds": null,
+  "notes": "<可选：其他说明>"
+}

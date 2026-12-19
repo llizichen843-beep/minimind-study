@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""scripts/run_experiment.py 与 check_records 配置校验的零依赖测试。
+
+运行（仓库根目录）：python3 -m unittest discover -s tests -v
+"""
+
+import copy
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_records as cr  # noqa: E402
+import run_experiment as rex  # noqa: E402
+
+GOOD_CONFIG = {
+    "schema_version": 1,
+    "name": "smoke-test",
+    "purpose": "验证运行入口；只改种子，对照组为种子 43。",
+    "cwd": ".",
+    "command": ["python3", "-c",
+                "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])",
+                "{output_dir}/out.txt", "{seed}"],
+    "seed": 42,
+    "seed_note": "经 {seed} 传入命令。",
+    "inputs": ["input.txt"],
+    "outputs": ["{output_dir}/out.txt"],
+    "packages": ["definitely-not-installed-pkg-xyz"],
+    "upstream": {"repo": "https://github.com/jingyaogong/minimind", "commit": None},
+    "upstream_dir": None,
+    "data": {"source": None, "description": "无数据集，输入为测试文件 input.txt。"},
+    "hyperparameters": {"batch_size": 8},
+}
+
+
+def write_config(root: Path, config: dict, name: str = "exp.json") -> Path:
+    path = root / name
+    path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+class ValidateConfigTest(unittest.TestCase):
+    def test_good_config_passes(self):
+        self.assertEqual(rex.validate_config(GOOD_CONFIG, "good.json"), [])
+
+    def test_template_passes_structure_but_not_strict(self):
+        self.assertEqual(
+            rex.validate_config(rex.TEMPLATE_CONFIG, "tpl.json", template=True), [])
+        problems = rex.validate_config(rex.TEMPLATE_CONFIG, "tpl.json")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_missing_required_field_blocked(self):
+        config = {k: v for k, v in GOOD_CONFIG.items() if k != "seed"}
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("缺必填字段 'seed'" in p for p in problems), problems)
+
+    def test_unknown_field_blocked(self):
+        config = dict(GOOD_CONFIG, sedd=42)
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("未知字段 'sedd'" in p for p in problems), problems)
+
+    def test_command_string_blocked(self):
+        config = dict(GOOD_CONFIG, command="python3 train.py")
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("argv" in p for p in problems), problems)
+
+    def test_seed_null_without_note_blocked(self):
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["seed"] = None
+        config.pop("seed_note")
+        config["command"] = ["python3", "-c", "pass"]
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("seed_note" in p for p in problems), problems)
+
+    def test_seed_token_with_null_seed_blocked(self):
+        config = dict(GOOD_CONFIG, seed=None, seed_note="无随机性。")
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("{seed}" in p for p in problems), problems)
+
+    def test_unknown_token_blocked(self):
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["command"] = ["python3", "train.py", "{epochs}"]
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("未知替换 token" in p for p in problems), problems)
+
+    def test_bad_upstream_commit_blocked_null_allowed(self):
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["upstream"]["commit"] = "not-a-sha!"
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("upstream.commit" in p for p in problems), problems)
+        config["upstream"]["commit"] = None  # 未知标 null，不编造
+        self.assertEqual(rex.validate_config(config, "ok.json"), [])
+
+    def test_placeholder_in_purpose_blocked(self):
+        config = dict(GOOD_CONFIG, purpose="<待填写的问题>")
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+
+class RunExperimentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "input.txt").write_text("hello\n", encoding="utf-8")
+        self.config_path = write_config(self.root, GOOD_CONFIG)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _main(self, argv):
+        with redirect_stdout(io.StringIO()):
+            return rex.main(argv)
+
+    def test_dry_run_does_not_execute_or_write(self):
+        out_dir = self.root / "runs" / "dry"
+        code = self._main(["dry-run", "--config", str(self.config_path),
+                           "--output-dir", str(out_dir)])
+        self.assertEqual(code, 0)
+        self.assertFalse(out_dir.exists())
+
+    def test_dry_run_missing_input_blocked(self):
+        (self.root / "input.txt").unlink()
+        code = self._main(["dry-run", "--config", str(self.config_path),
+                           "--output-dir", str(self.root / "runs" / "dry")])
+        self.assertEqual(code, 2)
+
+    def test_run_produces_manifest_record_and_hashes(self):
+        out_dir = self.root / "runs" / "r1"
+        code = self._main(["run", "--config", str(self.config_path),
+                           "--output-dir", str(out_dir)])
+        self.assertEqual(code, 0)
+        self.assertEqual((out_dir / "out.txt").read_text(encoding="utf-8"), "42")
+        manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["status"], "success")
+        self.assertEqual(manifest["exit_code"], 0)
+        self.assertTrue(manifest["environment"]["python_version"])
+        # 未安装的包记 null，不编造版本；上游 commit 未知记 null
+        self.assertIsNone(
+            manifest["environment"]["packages"]["definitely-not-installed-pkg-xyz"])
+        self.assertIsNone(manifest["config"]["upstream"]["commit"])
+        expected = hashlib.sha256(b"hello\n").hexdigest()
+        self.assertEqual(manifest["inputs"][0]["sha256"], expected)
+        self.assertTrue(manifest["outputs"][0]["exists"])
+        record = (out_dir / "record.md").read_text(encoding="utf-8")
+        self.assertIn("experiment-record-draft", record)
+        for section in cr.REQUIRED_SECTIONS:
+            self.assertIn(f"## {section}", record)
+        self.assertIn("待补", record)          # 未知项如实标注
+        self.assertIn("<待填写", record)       # 结论占位，改严格标记会被拦截
+
+    def test_run_refuses_nonempty_output_dir(self):
+        out_dir = self.root / "runs" / "r1"
+        self.assertEqual(self._main(["run", "--config", str(self.config_path),
+                                     "--output-dir", str(out_dir)]), 0)
+        self.assertEqual(self._main(["run", "--config", str(self.config_path),
+                                     "--output-dir", str(out_dir)]), 2)
+
+    def test_failed_command_propagates_exit_code_and_manifest(self):
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["command"] = ["python3", "-c", "raise SystemExit(7)"]
+        config["outputs"] = []
+        path = write_config(self.root, config, "fail.json")
+        out_dir = self.root / "runs" / "fail"
+        code = self._main(["run", "--config", str(path), "--output-dir", str(out_dir)])
+        self.assertEqual(code, 7)
+        manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["status"], "failed")
+
+    def test_missing_declared_output_returns_3(self):
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["command"] = ["python3", "-c", "pass"]
+        path = write_config(self.root, config, "missing.json")
+        out_dir = self.root / "runs" / "missing"
+        code = self._main(["run", "--config", str(path), "--output-dir", str(out_dir)])
+        self.assertEqual(code, 3)
+        manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["status"], "missing_outputs")
+        self.assertFalse(manifest["outputs"][0]["exists"])
+
+    def test_compare_identical_known_fields_passes_unknown_blocks(self):
+        out_dir = self.root / "runs" / "r1"
+        self._main(["run", "--config", str(self.config_path),
+                    "--output-dir", str(out_dir)])
+        manifest_path = str(out_dir / "manifest.json")
+        # upstream commit 为 null（未知）：不能宣称全部一致
+        self.assertEqual(self._main(["compare", manifest_path, manifest_path]), 1)
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        manifest["config"]["upstream"]["commit"] = "0123456"
+        known = self.root / "manifest-known.json"
+        known.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self._main(["compare", str(known), str(known)]), 0)
+        manifest["config"]["seed"] = 43
+        different = self.root / "manifest-diff.json"
+        different.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self._main(["compare", str(known), str(different)]), 1)
+
+    def test_init_writes_template_and_refuses_overwrite(self):
+        output = self.root / "configs" / "new-exp.json"
+        self.assertEqual(self._main(["init", "--output", str(output),
+                                     "--name", "new-exp"]), 0)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["name"], "new-exp")
+        self.assertEqual(rex.validate_config(data, "new.json", template=True), [])
+        self.assertNotEqual(rex.validate_config(data, "new.json"), [])
+        self.assertEqual(self._main(["init", "--output", str(output)]), 2)
+
+
+class CheckRecordsConfigsTest(unittest.TestCase):
+    def _make_repo(self, root: Path) -> None:
+        (root / "docs").mkdir(parents=True)
+        (root / "templates").mkdir()
+        (root / "configs").mkdir()
+        (root / "scripts").mkdir()
+        (root / "README.md").write_text("# 仓库\n\n[索引](docs/索引与结论汇总.md)\n",
+                                        encoding="utf-8")
+        (root / "docs" / "索引与结论汇总.md").write_text("# 索引\n\n- [规范](规范.md)\n",
+                                                         encoding="utf-8")
+        (root / "docs" / "规范.md").write_text("# 规范\n", encoding="utf-8")
+        template = "<!-- experiment-record-template: v1 -->\n# 模板\n\n" + "\n\n".join(
+            f"## {name}\n\n<填写>" for name in cr.REQUIRED_SECTIONS)
+        (root / "templates" / "实验记录模板.md").write_text(template, encoding="utf-8")
+        (root / "templates" / "experiment-config.json").write_text(
+            json.dumps(rex.TEMPLATE_CONFIG, ensure_ascii=False), encoding="utf-8")
+        (root / "scripts" / "ok.py").write_text("print('ok')\n", encoding="utf-8")
+
+    def test_good_config_and_template_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            write_config(root / "configs", GOOD_CONFIG, "smoke.json")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(problems, [])
+            self.assertEqual(stats["configs"], 1)
+            self.assertEqual(stats["scripts"], 1)
+
+    def test_placeholder_config_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "configs" / "tpl.json").write_text(
+                json.dumps(rex.TEMPLATE_CONFIG, ensure_ascii=False), encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_broken_script_and_bad_json_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "scripts" / "bad.py").write_text("def broken(:\n", encoding="utf-8")
+            (root / "configs" / "bad.json").write_text("{not json", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("语法错误" in p for p in problems), problems)
+            self.assertTrue(any("不是合法 JSON" in p for p in problems), problems)
+
+
+if __name__ == "__main__":
+    unittest.main()
