@@ -1,0 +1,15 @@
+# 暂放 ci/：当前 GitHub App 权限不能写入 .github/workflows/，尚未作为
+# GitHub Actions 生效。有权限后移到 .github/workflows/check.yml 即可。
+name: check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/check_links.py
+      - run: python3 scripts/check_records.py
+      - run: python3 -m unittest discover -s tests -v

@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""scripts/check_records.py 的零依赖测试。
+
+运行（仓库根目录）：python3 -m unittest discover -s tests -v
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_records as cr  # noqa: E402
+
+GOOD_RECORD = """<!-- experiment-record: v1 -->
+# 示例实验：种子是否影响结果
+
+日期：2026-12-19（Asia/Shanghai）
+状态：已完成
+
+## 实验目的与假设
+
+验证固定种子下两次运行是否一致；只改种子，其余不变。
+
+## 环境与版本
+
+- 硬件：纯 CPU；操作系统：Linux；Python：3.12.0
+- 关键依赖：torch 2.6.0 CPU 版
+- 上游代码：https://github.com/jingyaogong/minimind commit 0123456
+
+## 数据
+
+官方数据集前 480 条，文件 dataset/tiny.jsonl，md5 见产物节。
+
+## 命令
+
+```bash
+python train.py --epochs 1 --batch_size 8
+```
+
+## 随机种子
+
+种子 42，用于数据打乱与生成采样，每题重置。
+
+## 超参数
+
+batch 8、序列长 256、学习率 5e-4 余弦衰减、1 epoch 共 60 步。
+
+## 结果
+
+loss 8.95 到 7.04（示例数字，仅用于测试校验逻辑）。
+
+## 结论与边界
+
+固定种子下可复现；结论只适用于本机 CPU 与本数据规模。
+
+## 产物与原始记录
+
+权重 out/model.pth，日志 logs/train.log。
+
+## 偏差与异常
+
+无。
+"""
+
+
+class ValidateRecordTextTest(unittest.TestCase):
+    def test_good_record_passes(self):
+        self.assertEqual(cr.validate_record_text(GOOD_RECORD, "good.md"), [])
+
+    def test_missing_section_blocked(self):
+        text = GOOD_RECORD.replace("## 随机种子", "## 种子说明")
+        problems = cr.validate_record_text(text, "bad.md")
+        self.assertTrue(any("缺必填节「随机种子」" in p for p in problems), problems)
+
+    def test_placeholder_blocked(self):
+        text = GOOD_RECORD.replace("种子 42", "种子 <待定数值>")
+        problems = cr.validate_record_text(text, "bad.md")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_todo_blocked(self):
+        text = GOOD_RECORD.replace("无。", "TODO")
+        problems = cr.validate_record_text(text, "bad.md")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_empty_section_blocked(self):
+        text = GOOD_RECORD.replace("batch 8、序列长 256、学习率 5e-4 余弦衰减、1 epoch 共 60 步。\n", "")
+        problems = cr.validate_record_text(text, "bad.md")
+        self.assertTrue(any("「超参数」为空" in p for p in problems), problems)
+
+    def test_seed_without_number_blocked(self):
+        text = GOOD_RECORD.replace("种子 42，用于数据打乱与生成采样，每题重置。", "用了固定种子。")
+        problems = cr.validate_record_text(text, "bad.md")
+        self.assertTrue(any("随机种子" in p and "数值" in p for p in problems), problems)
+
+    def test_seed_not_applicable_passes(self):
+        text = GOOD_RECORD.replace(
+            "种子 42，用于数据打乱与生成采样，每题重置。",
+            "不适用：本实验为确定性计算，无随机环节。",
+        )
+        self.assertEqual(cr.validate_record_text(text, "ok.md"), [])
+
+
+class CheckAllTest(unittest.TestCase):
+    def _make_repo(self, root: Path) -> None:
+        (root / "docs").mkdir(parents=True)
+        (root / "templates").mkdir()
+        (root / "README.md").write_text(
+            "# 仓库\n\n见 [索引](docs/索引与结论汇总.md)。\n", encoding="utf-8"
+        )
+        (root / "docs" / "索引与结论汇总.md").write_text(
+            "# 索引\n\n- [记录](记录.md)\n- [规范](规范.md)\n", encoding="utf-8"
+        )
+        (root / "docs" / "记录.md").write_text("# 旧记录\n\n叙事体，不做严格校验。\n", encoding="utf-8")
+        (root / "docs" / "规范.md").write_text("# 规范\n", encoding="utf-8")
+        template = "<!-- experiment-record-template: v1 -->\n# 模板\n\n" + "\n\n".join(
+            f"## {name}\n\n<填写>" for name in cr.REQUIRED_SECTIONS
+        )
+        (root / "templates" / "实验记录模板.md").write_text(template, encoding="utf-8")
+
+    def test_minimal_repo_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            problems, stats = cr.check_all(root)
+            self.assertEqual(problems, [])
+            self.assertEqual(stats["strict"], 0)
+
+    def test_broken_link_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "README.md").write_text("# 仓库\n\n[坏链](docs/不存在.md)\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("断链" in p for p in problems), problems)
+
+    def test_unindexed_doc_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "docs" / "新记录.md").write_text("# 新\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("未被索引" in p for p in problems), problems)
+
+    def test_strict_record_in_experiments_dir_blocked_when_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            exp = root / "docs" / "experiments"
+            exp.mkdir()
+            (exp / "半成品.md").write_text("# 半成品\n\n## 结果\n\n还没写完。\n", encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["strict"], 1)
+            self.assertTrue(any("缺必填节" in p for p in problems), problems)
+
+    def test_template_missing_section_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "templates" / "实验记录模板.md").write_text("# 模板\n\n## 结果\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("模板缺必填节" in p for p in problems), problems)
+
+
+if __name__ == "__main__":
+    unittest.main()
