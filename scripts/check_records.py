@@ -7,9 +7,11 @@
 
 规则：
 - 全部 Markdown（README、docs/、templates/）的相对链接必须指向存在的文件；
-- docs/ 下每篇文档必须被 docs/索引与结论汇总.md 链接到（索引页自身除外）；
+- docs/ 下每篇文档（含子目录，如 docs/experiments/）必须被
+  docs/索引与结论汇总.md 链接到（索引页自身除外），子目录孤儿同样拦截；
 - templates/实验记录模板.md 必须包含全部必填节；
-- 严格记录（首行含 `experiment-record: v1` 标记，或位于 docs/experiments/ 下）
+- 严格记录（首行含 `experiment-record: v1` 标记，或位于 docs/experiments/
+  之下任意层级）
   必须包含全部必填节、每节非空、不留 `<...>` / TODO / 待填写 占位，
   且「随机种子」节须给出数值或明确写「不适用」。
 - 旧记录（规范出台前的叙事体记录）不做严格拦截；其字段缺口由 --legacy-report
@@ -117,7 +119,7 @@ def validate_record_text(text: str, label: str) -> list[str]:
 
 
 def is_strict_record(path: Path, root: Path) -> bool:
-    if path.parent == root / "docs" / "experiments":
+    if root / "docs" / "experiments" in path.parents:
         return True
     head = path.read_text(encoding="utf-8")[:500]
     return STRICT_MARKER in head and "experiment-record-template" not in head
@@ -177,13 +179,13 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
                 problems.append(f"断链：{md_file.relative_to(root)} -> {link}")
 
     index = root / "docs" / "索引与结论汇总.md"
-    docs = sorted((root / "docs").glob("*.md"))
+    docs = sorted((root / "docs").rglob("*.md"))
     stats["docs"] = len(docs)
     if index.exists():
         indexed = {(index.parent / link).resolve() for link in relative_links(index)}
         for doc in docs:
             if doc.resolve() != index.resolve() and doc.resolve() not in indexed:
-                problems.append(f"未被索引：docs/{doc.name}")
+                problems.append(f"未被索引：{doc.relative_to(root)}")
     else:
         problems.append("缺失文件：docs/索引与结论汇总.md")
 
@@ -234,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(
         f"检查通过：{stats['links']} 条相对链接全部有效，docs/ 共 {stats['docs']} 篇"
-        f"（含索引页）均已索引，模板必填节齐全，严格记录 {stats['strict']} 篇全部合格，"
+        f"（含索引页与子目录）均已索引，模板必填节齐全，严格记录 {stats['strict']} 篇全部合格，"
         f"实验配置 {stats['configs']} 份与脚本 {stats['scripts']} 个校验通过。"
     )
     return 0

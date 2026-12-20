@@ -153,6 +153,73 @@ class CheckAllTest(unittest.TestCase):
             self.assertEqual(stats["strict"], 1)
             self.assertTrue(any("缺必填节" in p for p in problems), problems)
 
+    def test_unindexed_experiments_record_blocked(self):
+        # 子目录里的完整严格记录若没被索引链接到，就是孤儿，必须拦截。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            exp = root / "docs" / "experiments"
+            exp.mkdir()
+            (exp / "孤儿记录.md").write_text(GOOD_RECORD, encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["strict"], 1)
+            self.assertTrue(
+                any("未被索引" in p and "experiments/孤儿记录.md" in p for p in problems),
+                problems,
+            )
+
+    def test_unindexed_deep_subdir_doc_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            deep = root / "docs" / "notes" / "2026"
+            deep.mkdir(parents=True)
+            (deep / "深层笔记.md").write_text("# 深层\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(
+                any("未被索引" in p and "notes/2026/深层笔记.md" in p for p in problems),
+                problems,
+            )
+
+    def test_indexed_subdir_record_passes_and_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            exp = root / "docs" / "experiments"
+            exp.mkdir()
+            (exp / "已索引记录.md").write_text(GOOD_RECORD, encoding="utf-8")
+            index = root / "docs" / "索引与结论汇总.md"
+            index.write_text(
+                index.read_text(encoding="utf-8")
+                + "- [已索引记录](experiments/已索引记录.md)\n",
+                encoding="utf-8",
+            )
+            problems, stats = cr.check_all(root)
+            self.assertEqual(problems, [])
+            # 索引页 + 记录 + 规范 + 子目录记录，docs 计数须含子目录。
+            self.assertEqual(stats["docs"], 4)
+            self.assertEqual(stats["strict"], 1)
+
+    def test_nested_experiments_record_is_strict(self):
+        # docs/experiments/ 之下再嵌一层，仍是严格记录，格式不全须拦截；
+        # 同时它被索引链接到，排除「未被索引」干扰。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            nested = root / "docs" / "experiments" / "2026"
+            nested.mkdir(parents=True)
+            (nested / "半成品.md").write_text("# 半成品\n\n## 结果\n\n还没写完。\n", encoding="utf-8")
+            index = root / "docs" / "索引与结论汇总.md"
+            index.write_text(
+                index.read_text(encoding="utf-8")
+                + "- [半成品](experiments/2026/半成品.md)\n",
+                encoding="utf-8",
+            )
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["strict"], 1)
+            self.assertTrue(any("缺必填节" in p for p in problems), problems)
+            self.assertFalse(any("未被索引" in p for p in problems), problems)
+
     def test_template_missing_section_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
