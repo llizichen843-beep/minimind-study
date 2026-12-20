@@ -552,20 +552,44 @@ def cmd_run(args) -> int:
     return 3 if missing_outputs else 0
 
 
+def _normalize_manifest_path(value, manifest: dict):
+    """把清单里的本次运行绝对路径还原成 token，避免 compare 误报差异。
+
+    两次运行的 output_dir 带不同时间戳、cwd 也可能不同；command 与
+    输入/输出路径里嵌的这些前缀不是实验差异，对照前先规范化为
+    {output_dir} / {cwd}。只替换完整路径前缀（后跟 / 或恰好相等），
+    不动其他文本；哈希值本身不做任何处理。
+    """
+    if not isinstance(value, str):
+        return value
+    plan = manifest.get("plan", {})
+    prefixes = [(plan.get("output_dir"), "{output_dir}"), (plan.get("cwd"), "{cwd}")]
+    for prefix, token in sorted((p for p in prefixes if p), key=lambda p: -len(p[0])):
+        if value == prefix:
+            return token
+        if value.startswith(prefix + "/"):
+            return token + value[len(prefix):]
+    return value
+
+
 def _manifest_key_fields(manifest: dict) -> dict:
     config = manifest.get("config", {})
     env = manifest.get("environment", {})
     captured = env.get("upstream_captured", {})
+    command = manifest.get("plan", {}).get("command")
     return {
-        "command": manifest.get("plan", {}).get("command"),
+        "command": ([_normalize_manifest_path(part, manifest) for part in command]
+                    if isinstance(command, list) else command),
         "seed": config.get("seed"),
         "hyperparameters": config.get("hyperparameters"),
         "upstream_commit": config.get("upstream", {}).get("commit") or captured.get("commit"),
         "python_version": env.get("python_version"),
         "platform": env.get("platform"),
         "packages": env.get("packages"),
-        "input_hashes": {e["path"]: e.get("sha256") for e in manifest.get("inputs", [])},
-        "output_hashes": {e["path"]: e.get("sha256") for e in manifest.get("outputs", [])},
+        "input_hashes": {_normalize_manifest_path(e["path"], manifest): e.get("sha256")
+                         for e in manifest.get("inputs", [])},
+        "output_hashes": {_normalize_manifest_path(e["path"], manifest): e.get("sha256")
+                          for e in manifest.get("outputs", [])},
         "exit_code": manifest.get("exit_code"),
     }
 
