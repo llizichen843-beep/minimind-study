@@ -199,6 +199,29 @@ class RunExperimentTest(unittest.TestCase):
         different.write_text(json.dumps(manifest), encoding="utf-8")
         self.assertEqual(self._main(["compare", str(known), str(different)]), 1)
 
+    def test_compare_normalizes_output_dir_paths(self):
+        # 两次运行仅 runs 目录时间戳不同（command 与输出路径嵌绝对路径），
+        # 产物哈希相同：不应误报 command/output_hashes 不同。
+        manifests = []
+        for stamp in ("20261220-022700", "20261220-022704"):
+            out_dir = self.root / "runs" / f"exp-{stamp}"
+            self._main(["run", "--config", str(self.config_path),
+                        "--output-dir", str(out_dir)])
+            manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            manifest["config"]["upstream"]["commit"] = "0123456"
+            path = self.root / f"manifest-{stamp}.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            manifests.append((path, manifest))
+        self.assertEqual(
+            self._main(["compare", str(manifests[0][0]), str(manifests[1][0])]), 0)
+        # 哈希真的不同时仍须判不同，规范化不能抹掉真实差异
+        tampered = copy.deepcopy(manifests[1][1])
+        tampered["outputs"][0]["sha256"] = "0" * 64
+        tampered_path = self.root / "manifest-tampered.json"
+        tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertEqual(
+            self._main(["compare", str(manifests[0][0]), str(tampered_path)]), 1)
+
     def test_init_writes_template_and_refuses_overwrite(self):
         output = self.root / "configs" / "new-exp.json"
         self.assertEqual(self._main(["init", "--output", str(output),
