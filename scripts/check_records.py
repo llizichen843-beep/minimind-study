@@ -16,10 +16,15 @@
   且「随机种子」节须给出数值或明确写「不适用」。
 - 旧记录（规范出台前的叙事体记录）不做严格拦截；其字段缺口由 --legacy-report
   如实列出，待补信息不替作者编造。
-- configs/*.json 实验配置按 run_experiment 的 schema 严格校验（必填、类型、
-  占位符拦截、未知字段、seed 与 {token} 规则）；templates/experiment-config.json
-  只查结构与类型、允许占位符（模板本身），缺失时由文档链接检查兜底拦截。
-- scripts/*.py 必须能通过 Python 语法解析。
+- configs/ 之下任意层级的 *.json 实验配置按 run_experiment 的 schema 严格校验
+  （必填、类型、占位符拦截、未知字段、seed 与 {token} 规则），子目录配置
+  不得逃逸；配置 name 全仓不得重名（跨子目录亦然，防运行记录混淆）；
+  command 中引用的 .py 脚本须按 cwd（相对配置目录）解析存在，断引用拦截；
+  templates/experiment-config.json 只查结构与类型、允许占位符（模板本身），
+  缺失时由文档链接检查兜底拦截。
+- scripts/ 之下任意层级的 *.py 必须能通过 Python 语法解析。
+- configs/、scripts/ 下的非 .json / 非 .py 文件（__pycache__ 除外）按孤儿
+  文件拦截：未被任何校验覆盖的文件不许悄悄躺在仓库里，说明文档放 docs/。
 """
 
 import ast
@@ -126,7 +131,7 @@ def is_strict_record(path: Path, root: Path) -> bool:
 
 
 def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
-    """校验实验配置（configs/ 严格、模板查结构）与 scripts/*.py 语法。"""
+    """校验实验配置（configs/ 任意层级严格、模板查结构）与 scripts/ 任意层级脚本语法。"""
     problems: list[str] = []
     stats = {"configs": 0, "scripts": 0}
 
@@ -140,25 +145,64 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
             problems.append(f"templates/experiment-config.json：不是合法 JSON（{exc}）")
 
     configs_dir = root / "configs"
+    seen_names: dict[str, str] = {}
     if configs_dir.is_dir():
-        for config_file in sorted(configs_dir.glob("*.json")):
+        for entry in sorted(configs_dir.rglob("*")):
+            if not entry.is_file() or "__pycache__" in entry.parts:
+                continue
+            label = str(entry.relative_to(root))
+            if entry.suffix != ".json":
+                problems.append(
+                    f"孤儿文件：{label}（configs/ 只收 .json 实验配置，"
+                    "未被校验覆盖的文件请移入 docs/ 或删除）")
+                continue
             stats["configs"] += 1
-            label = str(config_file.relative_to(root))
             try:
-                data = json.loads(config_file.read_text(encoding="utf-8"))
+                data = json.loads(entry.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
                 problems.append(f"{label}：不是合法 JSON（{exc}）")
                 continue
             problems += rex.validate_config(data, label=label)
+            if not isinstance(data, dict):
+                continue
+            name = data.get("name")
+            if isinstance(name, str) and name:
+                if name in seen_names:
+                    problems.append(
+                        f"配置重名：{label} 与 {seen_names[name]} 的 name 同为 "
+                        f"{name!r}（跨子目录亦不得重名，防运行记录混淆）")
+                else:
+                    seen_names[name] = label
+            # command 引用的 .py 脚本按 cwd（相对配置目录，缺省为配置目录
+            # 本身，与 run_experiment 一致）解析；带 {token} 或绝对路径的
+            # 引用运行时才定，不在此猜测。
+            cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else "."
+            command = data.get("command")
+            if isinstance(command, list):
+                for token in command:
+                    if (isinstance(token, str) and token.endswith(".py")
+                            and "{" not in token and not Path(token).is_absolute()):
+                        if not (entry.parent / cwd / token).resolve().exists():
+                            problems.append(
+                                f"{label}：command 引用的脚本不存在：{token}"
+                                f"（按 cwd={cwd!r} 相对配置目录解析）")
 
     scripts_dir = root / "scripts"
     if scripts_dir.is_dir():
-        for script in sorted(scripts_dir.glob("*.py")):
+        for entry in sorted(scripts_dir.rglob("*")):
+            if not entry.is_file() or "__pycache__" in entry.parts:
+                continue
+            label = str(entry.relative_to(root))
+            if entry.suffix != ".py":
+                problems.append(
+                    f"孤儿文件：{label}（scripts/ 只收 .py 脚本，"
+                    "未被校验覆盖的文件请移入 docs/ 或删除）")
+                continue
             stats["scripts"] += 1
             try:
-                ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+                ast.parse(entry.read_text(encoding="utf-8"), filename=str(entry))
             except SyntaxError as exc:
-                problems.append(f"{script.relative_to(root)}：Python 语法错误（{exc}）")
+                problems.append(f"{label}：Python 语法错误（{exc}）")
     return problems, stats
 
 
