@@ -4,6 +4,7 @@
 运行（仓库根目录）：python3 -m unittest discover -s tests -v
 """
 
+import json
 import sys
 import tempfile
 import unittest
@@ -227,6 +228,122 @@ class CheckAllTest(unittest.TestCase):
             (root / "templates" / "实验记录模板.md").write_text("# 模板\n\n## 结果\n", encoding="utf-8")
             problems, _ = cr.check_all(root)
             self.assertTrue(any("模板缺必填节" in p for p in problems), problems)
+
+
+def _valid_config(name="nested-exp", command=None, cwd="../.."):
+    return {
+        "schema_version": 1,
+        "name": name,
+        "purpose": "测试子目录配置校验覆盖（示例，非实验结论）。",
+        "command": command or ["python3", "-c", "print(1)"],
+        "seed": 42,
+        "seed_note": "示例种子。",
+        "inputs": [],
+        "outputs": [],
+        "packages": [],
+        "upstream": {"repo": "https://github.com/jingyaogong/minimind", "commit": None},
+        "data": {"source": None, "description": "无数据集，仅测试校验逻辑。"},
+        "hyperparameters": {},
+        "cwd": cwd,
+    }
+
+
+class ConfigsScriptsSubdirTest(unittest.TestCase):
+    """configs/ 与 scripts/ 子目录不得逃逸校验（与 docs 子目录同标准）。"""
+
+    def _repo(self, root: Path) -> None:
+        CheckAllTest()._make_repo(root)
+
+    def test_nested_config_invalid_json_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            deep = root / "configs" / "sft" / "2026"; deep.mkdir(parents=True)
+            (deep / "bad.json").write_text("{不是 JSON", encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["configs"], 1)
+            self.assertTrue(any("configs/sft/2026/bad.json" in p and "JSON" in p for p in problems), problems)
+
+    def test_nested_config_placeholder_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            deep = root / "configs" / "sft"; deep.mkdir(parents=True)
+            cfg = _valid_config(); cfg["purpose"] = "<要回答的问题>"
+            (deep / "tpl.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("configs/sft/tpl.json" in p and "占位符" in p for p in problems), problems)
+
+    def test_nested_valid_config_and_script_pass_and_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            deep = root / "configs" / "sft"; deep.mkdir(parents=True)
+            (deep / "ok.json").write_text(json.dumps(_valid_config(), ensure_ascii=False), encoding="utf-8")
+            sdir = root / "scripts" / "helpers"; sdir.mkdir(parents=True)
+            (sdir / "util.py").write_text("x = 1\n", encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(problems, [])
+            self.assertEqual((stats["configs"], stats["scripts"]), (1, 1))
+
+    def test_nested_script_syntax_error_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            sdir = root / "scripts" / "helpers" / "deep"; sdir.mkdir(parents=True)
+            (sdir / "bad.py").write_text("def broken(:\n", encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["scripts"], 1)
+            self.assertTrue(any("scripts/helpers/deep/bad.py" in p and "语法" in p for p in problems), problems)
+
+    def test_orphan_files_in_configs_and_scripts_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "configs" / "sft").mkdir(parents=True)
+            (root / "configs" / "sft" / "notes.txt").write_text("游离说明\n", encoding="utf-8")
+            (root / "scripts").mkdir()
+            (root / "scripts" / "helper.sh").write_text("echo hi\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("孤儿" in p and "configs/sft/notes.txt" in p for p in problems), problems)
+            self.assertTrue(any("孤儿" in p and "scripts/helper.sh" in p for p in problems), problems)
+
+    def test_pycache_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            cache = root / "scripts" / "__pycache__"; cache.mkdir(parents=True)
+            (cache / "x.cpython-312.pyc").write_bytes(b"\x00\x01")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(problems, [])
+            self.assertEqual(stats["scripts"], 0)
+
+    def test_duplicate_config_name_across_subdirs_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "configs" / "a").mkdir(parents=True)
+            (root / "configs" / "b").mkdir(parents=True)
+            for sub in ("a", "b"):
+                cfg = _valid_config(name="same-exp")
+                (root / "configs" / sub / "exp.json").write_text(
+                    json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("重名" in p and "same-exp" in p for p in problems), problems)
+
+    def test_config_referencing_missing_script_blocked(self):
+        # command 里的 .py 脚本引用按 cwd（相对配置目录）解析，不存在即断引用。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            deep = root / "configs" / "sft"; deep.mkdir(parents=True)
+            cfg = _valid_config(command=["python3", "scripts/not_there.py"])
+            (deep / "exp.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("引用" in p and "scripts/not_there.py" in p for p in problems), problems)
+
+    def test_config_referencing_existing_nested_script_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            deep = root / "configs" / "sft"; deep.mkdir(parents=True)
+            sdir = root / "scripts" / "helpers"; sdir.mkdir(parents=True)
+            (sdir / "train.py").write_text("print(1)\n", encoding="utf-8")
+            cfg = _valid_config(command=["python3", "scripts/helpers/train.py"])
+            (deep / "exp.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":
