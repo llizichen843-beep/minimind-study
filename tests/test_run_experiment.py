@@ -222,6 +222,71 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual(
             self._main(["compare", str(manifests[0][0]), str(tampered_path)]), 1)
 
+    def test_compare_directory_inputs_and_outputs(self):
+        # 目录型输入/产物（权重目录等）须有聚合哈希：两次内容相同判一致，
+        # 任一文件变化判不同；旧版清单目录条目无聚合 sha256 时按逐文件
+        # 清单现算，仍可对照。修复前目录哈希为 None，相同清单也判未知。
+        data_dir = self.root / "data"
+        (data_dir / "sub").mkdir(parents=True)
+        (data_dir / "a.txt").write_text("a\n", encoding="utf-8")
+        (data_dir / "sub" / "b.txt").write_text("b\n", encoding="utf-8")
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["command"] = [
+            "python3", "-c",
+            "import pathlib, sys; d = pathlib.Path(sys.argv[1]);"
+            " d.mkdir(parents=True); (d / 'w.bin').write_bytes(b'weights')",
+            "{output_dir}/ckpt"]
+        config["inputs"] = ["data"]
+        config["outputs"] = ["{output_dir}/ckpt"]
+        config_path = write_config(self.root, config, "dir-exp.json")
+        manifests = []
+        for stamp in ("r1", "r2"):
+            out_dir = self.root / "runs" / stamp
+            self.assertEqual(self._main(
+                ["run", "--config", str(config_path),
+                 "--output-dir", str(out_dir)]), 0)
+            manifest = json.loads(
+                (out_dir / "manifest.json").read_text(encoding="utf-8"))
+            manifest["config"]["upstream"]["commit"] = "0123456"
+            for entry in manifest["inputs"] + manifest["outputs"]:
+                self.assertEqual(entry["type"], "directory")
+                self.assertTrue(entry["sha256"], entry)
+            path = self.root / f"manifest-dir-{stamp}.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            manifests.append((path, manifest))
+        self.assertEqual(self._main(
+            ["compare", str(manifests[0][0]), str(manifests[1][0])]), 0)
+        # 旧版清单：删掉目录聚合 sha256，只剩逐文件清单，仍应判一致
+        legacy = copy.deepcopy(manifests[1][1])
+        for entry in legacy["inputs"] + legacy["outputs"]:
+            entry.pop("sha256")
+        legacy_path = self.root / "manifest-dir-legacy.json"
+        legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.assertEqual(self._main(
+            ["compare", str(manifests[0][0]), str(legacy_path)]), 0)
+        # 目录里一个文件哈希变化：聚合值随之变化，判不同
+        tampered = copy.deepcopy(legacy)
+        tampered["outputs"][0]["files"][0]["sha256"] = "0" * 64
+        tampered_path = self.root / "manifest-dir-tampered.json"
+        tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertEqual(self._main(
+            ["compare", str(manifests[0][0]), str(tampered_path)]), 1)
+        # 空目录是确定的空聚合哈希，不算未知
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertTrue(rex.describe_path(empty, "empty")["sha256"])
+        # 清单结构坏了按未知/报错处理，不崩溃、不冒充一致
+        broken = copy.deepcopy(legacy)
+        broken["outputs"][0]["files"] = [{"path": "w.bin"}]
+        broken_path = self.root / "manifest-dir-broken.json"
+        broken_path.write_text(json.dumps(broken), encoding="utf-8")
+        self.assertEqual(self._main(
+            ["compare", str(manifests[0][0]), str(broken_path)]), 1)
+        not_object = self.root / "manifest-list.json"
+        not_object.write_text("[]", encoding="utf-8")
+        self.assertEqual(self._main(
+            ["compare", str(manifests[0][0]), str(not_object)]), 2)
+
     def test_init_writes_template_and_refuses_overwrite(self):
         output = self.root / "configs" / "new-exp.json"
         self.assertEqual(self._main(["init", "--output", str(output),
