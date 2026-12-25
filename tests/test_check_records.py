@@ -346,5 +346,45 @@ class ConfigsScriptsSubdirTest(unittest.TestCase):
             self.assertEqual(problems, [])
 
 
+class LinkBoundaryParityTest(unittest.TestCase):
+    """check_records 与 check_links 同一链接口径：代码示例不误报、
+    绝对路径拦截、大写后缀严格记录不逃逸。"""
+
+    def _repo(self, root: Path) -> None:
+        CheckAllTest()._make_repo(root)
+
+    def test_code_example_links_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "规范.md").write_text(
+                "# 规范\n\n示例：`[示例](不存在.md)`\n\n"
+                "```markdown\n[示例](也不存在.md)\n```\n",
+                encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_absolute_path_link_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            target = root / "docs" / "记录.md"
+            (root / "README.md").write_text(
+                f"# 仓库\n\n[记录]({target})\n", encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("越界" in p for p in problems), problems)
+
+    def test_uppercase_md_strict_record_blocked_when_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            exp = root / "docs" / "experiments"; exp.mkdir()
+            (exp / "半成品.MD").write_text("# 半成品\n\n## 结果\n\n还没写完。\n",
+                                           encoding="utf-8")
+            index = root / "docs" / "索引与结论汇总.md"
+            index.write_text(index.read_text(encoding="utf-8")
+                             + "- [半成品](experiments/半成品.MD)\n", encoding="utf-8")
+            problems, stats = cr.check_all(root)
+            self.assertEqual(stats["strict"], 1)
+            self.assertTrue(any("缺必填节" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     unittest.main()

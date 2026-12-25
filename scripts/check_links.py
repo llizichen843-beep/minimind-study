@@ -2,8 +2,11 @@
 """检查全部 Markdown 的相对链接，并确认 docs/ 每篇记录都被索引。
 
 覆盖范围含子目录：README 与 docs/ 之下任意层级（如 docs/experiments/）
-的相对链接都须指向存在的文件，docs/ 子目录里的记录若未被索引页链接到
-同样按孤儿拦截。记录格式（必填节等）由 check_records.py 校验。
+的相对链接都须指向仓库内存在的文件（绝对路径、指向仓库外算越界链接，
+本机存在也拦截），docs/ 子目录里的记录若未被索引页链接到同样按孤儿
+拦截；.MD / .markdown 大写或长后缀同样纳入。代码块与行内代码里的
+链接写法示例不查，引用式链接按定义解析（只写定义未引用不算已索引）。
+记录格式（必填节等）由 check_records.py 校验。
 
 用法（仓库根目录）：python3 scripts/check_links.py
 退出码 0 = 全部通过；1 = 有断链或未索引的记录。
@@ -16,25 +19,120 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+
+# 链接解析口径（check_links.py 与 check_records.py 保持一致）：
+# - 围栏代码块（``` / ~~~）与行内代码里的 [示例](...) 是写法示例，不是链接，不查；
+# - 内联链接支持尖括号目标 <路径> 与可选标题 (路径 "标题")；
+# - 引用式链接 [文字][标签] / [标签][] / [标签] 按定义解析，只写定义未引用
+#   不算链接（渲染后不存在），更不能冒充已被索引；脚注 [^1] 不算链接；
+# - 带 scheme 的目标（https:、mailto:、tel: 等）与协议相对 //、纯锚点 # 不查；
+# - 文档发现按后缀大小写不敏感（.md / .MD / .markdown 都算，GitHub 均渲染）。
+SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*(.*)$")
+INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1)[\s\S])*?\1")
+REF_DEF_RE = re.compile(
+    r"^ {0,3}\[([^\]]+)\]:\s*(<[^<>\n]*>|\S+)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$", re.M)
+LINK_TOKEN_RE = re.compile(
+    r"!?\[[^\]]*\]\(\s*(?P<inline><[^<>\n]*>|[^\s()]+)"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+    r"|!?\[(?P<ref_text>[^\]]*)\]\[(?P<ref_label>[^\]]*)\]"
+    r"|!?\[(?P<shortcut>[^\]]+)\]")
+
+
+def _strip_fenced_code(text: str) -> str:
+    lines, kept, fence = text.splitlines(), [], None
+    for line in lines:
+        match = FENCE_RE.match(line)
+        if fence is None:
+            if match:
+                fence = match.group(1)
+                continue
+            kept.append(line)
+        elif match and match.group(1)[0] == fence[0] \
+                and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+            fence = None
+    return "\n".join(kept)
+
+
+def _clean_target(target: str) -> str | None:
+    target = target.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    target = target.split("#", 1)[0]
+    if not target or target.startswith("//") or SCHEME_RE.match(target):
+        return None
+    return unquote(target)
 
 
 def relative_links(md_file: Path) -> list[str]:
-    text = md_file.read_text(encoding="utf-8")
+    text = _strip_fenced_code(md_file.read_text(encoding="utf-8"))
+    definitions: dict[str, str] = {}
+    for label, target in REF_DEF_RE.findall(text):
+        if not label.startswith("^"):
+            definitions[" ".join(label.split()).casefold()] = target
+    text = REF_DEF_RE.sub("", text)
+    text = INLINE_CODE_RE.sub("", text)
     links = []
-    for target in LINK_RE.findall(text):
-        target = target.strip().split("#", 1)[0]
-        if not target or "://" in target or target.startswith(("mailto:", "#")):
-            continue
-        links.append(unquote(target))
+    for match in LINK_TOKEN_RE.finditer(text):
+        if match.group("inline") is not None:
+            target = match.group("inline")
+        elif match.group("ref_label") is not None:
+            label = match.group("ref_label") or match.group("ref_text")
+            target = definitions.get(" ".join(label.split()).casefold())
+            if target is None:
+                continue  # 无定义的引用不是链接（渲染为原文）
+        else:
+            label = match.group("shortcut")
+            if label.startswith("^"):
+                continue
+            target = definitions.get(" ".join(label.split()).casefold())
+            if target is None:
+                continue
+        cleaned = _clean_target(target)
+        if cleaned is not None:
+            links.append(cleaned)
     return links
+
+
+def markdown_files(directory: Path) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    return sorted(p for p in directory.rglob("*")
+                  if p.is_file() and p.suffix.lower() in {".md", ".markdown"})
+
+
+def link_problem(root: Path, md_file: Path, link: str) -> str | None:
+    """单条相对链接的问题（None = 通过）：绝对路径与指向仓库外都算越界，
+    本机存在也放行不得——GitHub 上必然断链，还会泄漏本地路径。"""
+    label = md_file.relative_to(root)
+    if Path(link).is_absolute():
+        return f"越界链接：{label} -> {link}（绝对路径在 GitHub 上必然断链，改相对路径）"
+    resolved = (md_file.parent / link).resolve()
+    root_resolved = root.resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        return f"越界链接：{label} -> {link}（指向仓库外文件，改相对路径或移入仓库）"
+    if not resolved.exists():
+        return f"断链：{label} -> {link}"
+    return None
+
+
+def indexed_targets(root: Path, index: Path) -> set[Path]:
+    targets = set()
+    for link in relative_links(index):
+        if Path(link).is_absolute():
+            continue
+        resolved = (index.parent / link).resolve()
+        if root.resolve() in resolved.parents or resolved == root.resolve():
+            targets.add(resolved)
+    return targets
 
 
 def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     problems: list[str] = []
     stats = {"links": 0, "docs": 0}
     index = root / "docs" / "索引与结论汇总.md"
-    docs = sorted((root / "docs").rglob("*.md"))
+    docs = markdown_files(root / "docs")
     stats["docs"] = len(docs)
 
     for md_file in [root / "README.md", *docs]:
@@ -43,14 +141,12 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
             continue
         for link in relative_links(md_file):
             stats["links"] += 1
-            if not (md_file.parent / link).resolve().exists():
-                problems.append(f"断链：{md_file.relative_to(root)} -> {link}")
+            problem = link_problem(root, md_file, link)
+            if problem:
+                problems.append(problem)
 
     if index.exists():
-        indexed = {
-            (index.parent / link).resolve()
-            for link in relative_links(index)
-        }
+        indexed = indexed_targets(root, index)
         for doc in docs:
             if doc.resolve() != index.resolve() and doc.resolve() not in indexed:
                 problems.append(f"未被索引：{doc.relative_to(root)}")
