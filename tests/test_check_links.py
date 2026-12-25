@@ -66,5 +66,95 @@ class CheckLinksTest(unittest.TestCase):
             )
 
 
+class LinkParsingBoundaryTest(unittest.TestCase):
+    """链接解析边界：代码示例不算链接，合法 Markdown 写法不误报，
+    越界/绝对路径不放行，大写后缀文档不逃逸索引覆盖。"""
+
+    def _repo(self, root: Path) -> None:
+        CheckLinksTest()._make_repo(root)
+
+    def test_links_in_code_fence_and_inline_code_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n见 [索引](docs/索引与结论汇总.md)。\n\n"
+                "链接写法示例：`[示例](不存在.md)`\n\n"
+                "```markdown\n[示例](也不存在.md)\n```\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_titled_angle_and_scheme_links_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "索引与结论汇总.md").write_text(
+                "# 索引\n\n"
+                '- [记录](记录.md "记录标题")\n'
+                "- [子目录记录](<experiments/子目录记录.md>)\n"
+                "- [电话](tel:+8600000000000) [邮件](mailto:a@example.com)\n",
+                encoding="utf-8")
+            problems, stats = cl.check_all(root)
+            self.assertEqual(problems, [])
+            self.assertEqual(stats["docs"], 3)
+
+    def test_reference_style_index_links_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "索引与结论汇总.md").write_text(
+                "# 索引\n\n- [记录][r1]\n- [子目录记录][]\n\n"
+                "[r1]: 记录.md\n[子目录记录]: experiments/子目录记录.md\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_broken_reference_target_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "记录.md").write_text(
+                "# 记录\n\n见 [别处][gone]。\n\n[gone]: 不存在.md\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("断链" in p and "不存在.md" in p for p in problems), problems)
+
+    def test_unused_reference_definition_does_not_index(self):
+        # 只写定义、没在正文引用，渲染后没有链接，不能算已索引。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "孤儿.md").write_text("# 孤儿\n", encoding="utf-8")
+            index = root / "docs" / "索引与结论汇总.md"
+            index.write_text(index.read_text(encoding="utf-8") + "\n[孤儿]: 孤儿.md\n",
+                             encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("未被索引" in p and "孤儿.md" in p for p in problems), problems)
+
+    def test_absolute_path_link_blocked(self):
+        # 绝对路径在本机存在也放行不得：GitHub 上必然断链，且泄漏本地路径。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            target = root / "docs" / "记录.md"
+            (root / "README.md").write_text(
+                f"# 仓库\n\n[记录]({target})\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("越界" in p for p in problems), problems)
+
+    def test_parent_escape_to_existing_outside_file_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"; root.mkdir(); self._repo(root)
+            (Path(tmp) / "outside.md").write_text("# 仓外\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "# 仓库\n\n[仓外](../outside.md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("越界" in p and "outside.md" in p for p in problems), problems)
+
+    def test_uppercase_md_suffix_doc_must_be_indexed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "大写后缀.MD").write_text("# 大写\n", encoding="utf-8")
+            problems, stats = cl.check_all(root)
+            self.assertEqual(stats["docs"], 4)
+            self.assertTrue(
+                any("未被索引" in p and "大写后缀.MD" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     unittest.main()
