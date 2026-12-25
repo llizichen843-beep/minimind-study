@@ -675,7 +675,12 @@ def cmd_compare(args) -> int:
     all_same = True
     for key in fields_a:
         value_a, value_b = fields_a[key], fields_b[key]
-        if value_a is None or value_b is None:
+        # 哈希表里值为 None 表示该条目缺失/结构坏、哈希未知：两侧同为
+        # None 也不能判一致，否则两次都缺产物会被宣称「全部一致无未知」。
+        hash_unknown = key.endswith("_hashes") and any(
+            isinstance(v, dict) and any(h is None for h in v.values())
+            for v in (value_a, value_b))
+        if value_a is None or value_b is None or hash_unknown:
             verdict = "未知（至少一侧未采集/待补）"
             all_same = False
         elif value_a == value_b:

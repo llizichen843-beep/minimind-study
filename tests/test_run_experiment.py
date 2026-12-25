@@ -287,6 +287,47 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual(self._main(
             ["compare", str(manifests[0][0]), str(not_object)]), 2)
 
+    def test_compare_unknown_hashes_never_pass(self):
+        # 两侧条目同为缺失/结构坏（哈希 None=未知）也不能判一致：
+        # 否则两次都缺产物会被宣称「全部一致且无未知」。
+        base = {
+            "config": {"seed": 42, "hyperparameters": {},
+                       "upstream": {"commit": "0123456"}},
+            "environment": {"python_version": "3.12", "platform": "x",
+                            "packages": {},
+                            "upstream_captured": {"commit": None}},
+            "plan": {"command": ["python3"], "output_dir": "/tmp/r1",
+                     "cwd": "/tmp"},
+            "inputs": [{"path": "data.txt", "exists": False}],
+            "outputs": [{"path": "out.bin", "exists": False}],
+            "exit_code": 0,
+        }
+        missing = self.root / "manifest-missing.json"
+        missing.write_text(json.dumps(base), encoding="utf-8")
+        self.assertEqual(
+            self._main(["compare", str(missing), str(missing)]), 1)
+        broken = copy.deepcopy(base)
+        broken["inputs"] = [{"path": "data", "exists": True,
+                             "type": "directory",
+                             "files": [{"path": "w.bin"}]}]
+        broken["outputs"] = [{"path": "out.bin", "exists": True,
+                              "type": "file", "size": 3,
+                              "sha256": "a" * 64}]
+        broken_path = self.root / "manifest-broken-hash.json"
+        broken_path.write_text(json.dumps(broken), encoding="utf-8")
+        self.assertEqual(
+            self._main(["compare", str(broken_path), str(broken_path)]), 1)
+        # 一侧未知、一侧有真实哈希：同样不能判一致
+        known = copy.deepcopy(broken)
+        known["inputs"] = [{"path": "data", "exists": True, "type": "file",
+                            "size": 3, "sha256": "b" * 64}]
+        known_path = self.root / "manifest-known-hash.json"
+        known_path.write_text(json.dumps(known), encoding="utf-8")
+        self.assertEqual(
+            self._main(["compare", str(broken_path), str(known_path)]), 1)
+        self.assertEqual(
+            self._main(["compare", str(known_path), str(known_path)]), 0)
+
     def test_init_writes_template_and_refuses_overwrite(self):
         output = self.root / "configs" / "new-exp.json"
         self.assertEqual(self._main(["init", "--output", str(output),
