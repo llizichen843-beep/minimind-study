@@ -234,8 +234,38 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _directory_digest(files: list) -> str | None:
+    """目录聚合 SHA-256：对排序后的（相对路径、大小、逐文件哈希）求哈希。
+
+    任一文件改名、增删或内容变化都会改变聚合值；空目录是确定的空哈希，
+    不算未知。条目结构不合法（旧清单手改坏等）返回 None，按未知处理，
+    不让 compare 崩溃、也不冒充一致。
+    """
+    if not isinstance(files, list):
+        return None
+    rows = []
+    for item in files:
+        if not isinstance(item, dict):
+            return None
+        rel, size, digest = item.get("path"), item.get("size"), item.get("sha256")
+        if not isinstance(rel, str) or not rel \
+                or not isinstance(size, int) or isinstance(size, bool) or size < 0 \
+                or not isinstance(digest, str) or not digest:
+            return None
+        rows.append((rel, size, digest))
+    aggregate = hashlib.sha256()
+    for rel, size, digest in sorted(rows):
+        aggregate.update(rel.encode("utf-8"))
+        aggregate.update(b"\0")
+        aggregate.update(str(size).encode("ascii"))
+        aggregate.update(b"\0")
+        aggregate.update(digest.encode("ascii", "replace"))
+        aggregate.update(b"\n")
+    return aggregate.hexdigest()
+
+
 def describe_path(path: Path, display: str) -> dict:
-    """产物/输入清单条目：存在性、大小、SHA-256（目录逐文件）。"""
+    """产物/输入清单条目：存在性、大小、SHA-256（目录逐文件并给聚合哈希）。"""
     entry = {"path": display, "exists": path.exists()}
     if not entry["exists"]:
         return entry
@@ -248,7 +278,8 @@ def describe_path(path: Path, display: str) -> dict:
                 "sha256": sha256_file(child),
             })
         entry.update({"type": "directory", "files": files,
-                      "size": sum(f["size"] for f in files)})
+                      "size": sum(f["size"] for f in files),
+                      "sha256": _directory_digest(files)})
     else:
         entry.update({"type": "file", "size": path.stat().st_size,
                       "sha256": sha256_file(path)})
@@ -310,7 +341,8 @@ def render_record_draft(config: dict, manifest: dict) -> str:
                 lines.append(f"- {e['path']}：缺失（运行后未找到）")
             elif e.get("type") == "directory":
                 lines.append(f"- {e['path']}/：{len(e['files'])} 个文件，"
-                             f"共 {e['size']} 字节，逐文件 SHA-256 见 manifest.json")
+                             f"共 {e['size']} 字节，目录聚合 SHA-256 {e.get('sha256')}，"
+                             "逐文件 SHA-256 见 manifest.json")
             else:
                 lines.append(f"- {e['path']}：{e['size']} 字节，SHA-256 {e['sha256']}")
         return "\n".join(lines)
@@ -562,7 +594,7 @@ def _normalize_manifest_path(value, manifest: dict):
     """
     if not isinstance(value, str):
         return value
-    plan = manifest.get("plan", {})
+    plan = manifest.get("plan") if isinstance(manifest.get("plan"), dict) else {}
     prefixes = [(plan.get("output_dir"), "{output_dir}"), (plan.get("cwd"), "{cwd}")]
     for prefix, token in sorted((p for p in prefixes if p), key=lambda p: -len(p[0])):
         if value == prefix:
@@ -572,24 +604,56 @@ def _normalize_manifest_path(value, manifest: dict):
     return value
 
 
+def _entry_digest(entry) -> str | None:
+    """清单条目的可比哈希：文件用自身 sha256，目录用聚合哈希。
+
+    旧版 manifest 的目录条目没有聚合 sha256，只有逐文件清单：按同一
+    算法现算，旧清单也能对照；条目结构坏了返回 None（未知，不冒充一致）。
+    """
+    if not isinstance(entry, dict):
+        return None
+    digest = entry.get("sha256")
+    if isinstance(digest, str) and digest:
+        return digest
+    if entry.get("exists") and entry.get("type") == "directory":
+        return _directory_digest(entry.get("files"))
+    return None
+
+
+def _hash_map(entries, manifest: dict) -> dict:
+    if not isinstance(entries, list):
+        return {"<清单结构不合法>": None}
+    result = {}
+    for i, entry in enumerate(entries):
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            result[_normalize_manifest_path(entry["path"], manifest)] = \
+                _entry_digest(entry)
+        else:
+            result[f"<条目{i}结构不合法>"] = None
+    return result
+
+
 def _manifest_key_fields(manifest: dict) -> dict:
-    config = manifest.get("config", {})
-    env = manifest.get("environment", {})
-    captured = env.get("upstream_captured", {})
-    command = manifest.get("plan", {}).get("command")
+    config = manifest.get("config") if isinstance(manifest.get("config"), dict) else {}
+    env = manifest.get("environment") \
+        if isinstance(manifest.get("environment"), dict) else {}
+    captured = env.get("upstream_captured") \
+        if isinstance(env.get("upstream_captured"), dict) else {}
+    upstream = config.get("upstream") \
+        if isinstance(config.get("upstream"), dict) else {}
+    plan = manifest.get("plan") if isinstance(manifest.get("plan"), dict) else {}
+    command = plan.get("command")
     return {
         "command": ([_normalize_manifest_path(part, manifest) for part in command]
                     if isinstance(command, list) else command),
         "seed": config.get("seed"),
         "hyperparameters": config.get("hyperparameters"),
-        "upstream_commit": config.get("upstream", {}).get("commit") or captured.get("commit"),
+        "upstream_commit": upstream.get("commit") or captured.get("commit"),
         "python_version": env.get("python_version"),
         "platform": env.get("platform"),
         "packages": env.get("packages"),
-        "input_hashes": {_normalize_manifest_path(e["path"], manifest): e.get("sha256")
-                         for e in manifest.get("inputs", [])},
-        "output_hashes": {_normalize_manifest_path(e["path"], manifest): e.get("sha256")
-                          for e in manifest.get("outputs", [])},
+        "input_hashes": _hash_map(manifest.get("inputs", []), manifest),
+        "output_hashes": _hash_map(manifest.get("outputs", []), manifest),
         "exit_code": manifest.get("exit_code"),
     }
 
@@ -598,10 +662,14 @@ def cmd_compare(args) -> int:
     manifests = []
     for arg in (args.manifest_a, args.manifest_b):
         try:
-            manifests.append(json.loads(Path(arg).read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = json.loads(Path(arg).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(f"无法读取清单 {arg}：{exc}")
             return 2
+        if not isinstance(data, dict):
+            print(f"无法读取清单 {arg}：顶层必须是 JSON 对象（manifest.json）")
+            return 2
+        manifests.append(data)
     fields_a, fields_b = (_manifest_key_fields(m) for m in manifests)
     print("关键字段对照（只比清单，不判定结论；三档判定按规范人工作出）：")
     all_same = True
