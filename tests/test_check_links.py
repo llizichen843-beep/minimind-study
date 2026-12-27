@@ -116,6 +116,41 @@ class LinkParsingBoundaryTest(unittest.TestCase):
             problems, _ = cl.check_all(root)
             self.assertTrue(any("断链" in p and "不存在.md" in p for p in problems), problems)
 
+    def test_duplicate_reference_definition_first_wins(self):
+        # CommonMark/GitHub 渲染取第一条定义，后写的同名定义不生效。
+        # 首条断链、次条有效时不得静默放行；首条有效、次条断链时
+        # 渲染链接是好的，也不得误报。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[记录][r]\n\n"
+                "[r]: docs/不存在.md\n[r]: docs/记录.md\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("断链" in p and "不存在.md" in p for p in problems), problems)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[记录][r]\n\n"
+                "[r]: docs/记录.md\n[r]: docs/不存在.md\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_duplicate_reference_definition_cannot_fake_index(self):
+        # 索引页同名定义首条指向别处、次条指向孤儿：渲染后孤儿
+        # 并未被链接到，不能凭不生效的次条定义冒充已索引。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "孤儿.md").write_text("# 孤儿\n", encoding="utf-8")
+            index = root / "docs" / "索引与结论汇总.md"
+            index.write_text(
+                index.read_text(encoding="utf-8")
+                + "\n- [孤儿][r]\n\n[r]: 记录.md\n[r]: 孤儿.md\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("未被索引" in p and "孤儿.md" in p for p in problems), problems)
+
     def test_unused_reference_definition_does_not_index(self):
         # 只写定义、没在正文引用，渲染后没有链接，不能算已索引。
         with tempfile.TemporaryDirectory() as tmp:

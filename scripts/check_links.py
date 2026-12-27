@@ -24,7 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # - 围栏代码块（``` / ~~~）与行内代码里的 [示例](...) 是写法示例，不是链接，不查；
 # - 内联链接支持尖括号目标 <路径> 与可选标题 (路径 "标题")；
 # - 引用式链接 [文字][标签] / [标签][] / [标签] 按定义解析，只写定义未引用
-#   不算链接（渲染后不存在），更不能冒充已被索引；脚注 [^1] 不算链接；
+#   不算链接（渲染后不存在），更不能冒充已被索引；同名定义重复时渲染取
+#   第一条（CommonMark 规则），后写的同名定义不生效、不得掩盖首条断链；
+#   脚注 [^1] 不算链接；
 # - 带 scheme 的目标（https:、mailto:、tel: 等）与协议相对 //、纯锚点 # 不查；
 # - 文档发现按后缀大小写不敏感（.md / .MD / .markdown 都算，GitHub 均渲染）。
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -70,7 +72,8 @@ def relative_links(md_file: Path) -> list[str]:
     definitions: dict[str, str] = {}
     for label, target in REF_DEF_RE.findall(text):
         if not label.startswith("^"):
-            definitions[" ".join(label.split()).casefold()] = target
+            # 同名定义首条生效，后写的不得覆盖（见上方口径说明）。
+            definitions.setdefault(" ".join(label.split()).casefold(), target)
     text = REF_DEF_RE.sub("", text)
     text = INLINE_CODE_RE.sub("", text)
     links = []

@@ -135,6 +135,20 @@ class CheckAllTest(unittest.TestCase):
             problems, _ = cr.check_all(root)
             self.assertTrue(any("断链" in p for p in problems), problems)
 
+    def test_duplicate_reference_definition_first_wins(self):
+        # 与 check_links 同口径：同名引用定义渲染取第一条，首条断链
+        # 不得被后写的有效定义掩盖。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[记录][r]\n\n"
+                "[r]: docs/不存在.md\n[r]: docs/记录.md\n",
+                encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(
+                any("断链" in p and "不存在.md" in p for p in problems), problems)
+
     def test_unindexed_doc_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
