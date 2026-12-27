@@ -101,6 +101,66 @@ class ValidateRecordTextTest(unittest.TestCase):
         )
         self.assertEqual(cr.validate_record_text(text, "ok.md"), [])
 
+    def test_sections_only_inside_fence_blocked(self):
+        # 必填节全贴在代码围栏里只是写法示例，渲染后不存在这些节，
+        # 不得冒充完整严格记录。
+        body = "\n".join(
+            f"## {name}\n\n内容 42。\n" for name in cr.REQUIRED_SECTIONS)
+        problems = cr.validate_record_text(
+            f"# 记录\n\n```markdown\n{body}```\n", "fence.md")
+        self.assertTrue(
+            any("缺必填节「结果」" in p for p in problems), problems)
+
+    def test_unclosed_fence_swallowing_sections_blocked(self):
+        # 命令代码块漏写闭合围栏时，后续标题全被吞进代码块，
+        # 渲染后同样不存在，须按缺节拦截而非放行。
+        text = GOOD_RECORD.replace(
+            "python train.py --epochs 1 --batch_size 8\n```\n",
+            "python train.py --epochs 1 --batch_size 8\n")
+        problems = cr.validate_record_text(text, "unclosed.md")
+        self.assertTrue(
+            any("缺必填节「结果」" in p for p in problems), problems)
+
+    def test_duplicate_section_cannot_mask_placeholder(self):
+        # 前一份「结果」留占位、后一份写实：旧实现后写覆盖先写而放行。
+        text = GOOD_RECORD.replace(
+            "loss 8.95 到 7.04（示例数字，仅用于测试校验逻辑）。",
+            "<待填写>\n\n## 结果\n\nloss 8.95 到 7.04。")
+        problems = cr.validate_record_text(text, "dup.md")
+        self.assertTrue(any("重复出现" in p for p in problems), problems)
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_duplicate_clean_section_blocked(self):
+        text = GOOD_RECORD + "\n## 结果\n\n第二份结果。\n"
+        problems = cr.validate_record_text(text, "dup2.md")
+        self.assertTrue(
+            any("「结果」重复出现 2 次" in p for p in problems), problems)
+
+    def test_command_fence_content_counts_as_body(self):
+        # 「命令」节只有命令代码块是合法写法，代码内容须计入正文；
+        # 但空代码块不算节非空，代码块里的占位也照查。
+        self.assertIn("train.py", cr.sections_of(GOOD_RECORD)["命令"])
+        empty = GOOD_RECORD.replace(
+            "python train.py --epochs 1 --batch_size 8\n", "")
+        problems = cr.validate_record_text(empty, "empty-cmd.md")
+        self.assertTrue(any("「命令」为空" in p for p in problems), problems)
+        placeholder = GOOD_RECORD.replace(
+            "python train.py --epochs 1 --batch_size 8", "<完整命令>")
+        problems = cr.validate_record_text(placeholder, "ph-cmd.md")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+
+    def test_heading_inside_fence_does_not_split_section(self):
+        sections = cr.sections_of(
+            "## 命令\n\n```bash\n## 结果\necho hi\n```\n")
+        self.assertEqual(list(sections), ["命令"])
+        self.assertIn("echo hi", sections["命令"])
+
+    def test_indented_and_closed_heading_passes(self):
+        # CommonMark 允许至多 3 空格缩进与 ## 标题 ## 闭合式，
+        # 不得误报缺节。
+        text = GOOD_RECORD.replace("## 结果\n", "  ## 结果 ##\n")
+        self.assertEqual(cr.validate_record_text(text, "ok.md"), [])
+
 
 class CheckAllTest(unittest.TestCase):
     def _make_repo(self, root: Path) -> None:
@@ -126,6 +186,19 @@ class CheckAllTest(unittest.TestCase):
             problems, stats = cr.check_all(root)
             self.assertEqual(problems, [])
             self.assertEqual(stats["strict"], 0)
+
+    def test_template_section_inside_fence_blocked(self):
+        # 模板必填节只出现在代码围栏示例里同样不算数。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            template = root / "templates" / "实验记录模板.md"
+            text = template.read_text(encoding="utf-8").replace(
+                "## 结果\n\n<填写>", "```markdown\n## 结果\n\n<填写>\n```")
+            template.write_text(text, encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(
+                any("模板缺必填节「结果」" in p for p in problems), problems)
 
     def test_broken_link_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:

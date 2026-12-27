@@ -17,7 +17,11 @@
 - 严格记录（首行含 `experiment-record: v1` 标记，或位于 docs/experiments/
   之下任意层级）
   必须包含全部必填节、每节非空、不留 `<...>` / TODO / 待填写 占位，
-  且「随机种子」节须给出数值或明确写「不适用」。
+  且「随机种子」节须给出数值或明确写「不适用」；必填节须是围栏代码块
+  之外的真标题（代码块里贴的节标题示例不算数、未闭合围栏吞掉的后续
+  标题同样不算），同一必填节不得重复出现（后一份不得掩盖前一份的
+  占位/空缺）；节内代码块内容计入正文（「命令」节可只有命令代码块），
+  代码块里的占位同样拦截。
 - 旧记录（规范出台前的叙事体记录）不做严格拦截；其字段缺口由 --legacy-report
   如实列出，待补信息不替作者编造。
 - configs/ 之下任意层级的 *.json 实验配置按 run_experiment 的 schema 严格校验
@@ -218,20 +222,74 @@ def indexed_targets(root: Path, index: Path,
     return targets
 
 
-def sections_of(text: str) -> dict[str, str]:
-    """按 `## 标题` 切节，返回 {标题: 正文}。"""
-    parts = re.split(r"^## +(.+?)\s*$", text, flags=re.M)
+HEADING_RE = re.compile(r"^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+
+
+def _parse_sections(text: str) -> tuple[dict[str, str], dict[str, int]]:
+    """按围栏外的 `## 标题` 切节，返回 ({标题: 正文}, {标题: 出现次数})。
+
+    围栏代码块里的 `## ...` 是示例/命令注释，不是节标题：整篇必填节
+    只贴在代码块里不得冒充完整记录，未闭合围栏之后被吞掉的标题同理。
+    节内代码块的行保留在正文里（「命令」节可只有命令代码块，占位在
+    代码块里也照查）。同名节重复出现时正文合并而非后写覆盖先写，
+    前一份的占位不会被后一份掩盖；次数另行返回供校验拦截重复节。
+    标题允许至多 3 空格缩进与 `## 标题 ##` 闭合式（CommonMark），
+    4 空格缩进是缩进代码块、不算标题。
+    """
     sections: dict[str, str] = {}
-    for i in range(1, len(parts) - 1, 2):
-        sections[parts[i].strip()] = parts[i + 1].strip()
-    return sections
+    counts: dict[str, int] = {}
+    current: str | None = None
+    body: list[str] = []
+    fence: str | None = None
+
+    def flush() -> None:
+        if current is None:
+            return
+        merged = "\n".join(body).strip()
+        if current in sections:
+            sections[current] = (sections[current] + "\n" + merged).strip()
+        else:
+            sections[current] = merged
+
+    for line in text.splitlines():
+        fence_match = FENCE_RE.match(line)
+        if fence is not None:
+            if fence_match and fence_match.group(1)[0] == fence[0] \
+                    and len(fence_match.group(1)) >= len(fence) \
+                    and not fence_match.group(2).strip():
+                fence = None  # 围栏定界行不计正文，空代码块不算节非空
+            else:
+                body.append(line)
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            continue
+        heading = HEADING_RE.match(line)
+        if heading:
+            flush()
+            current = heading.group(1).strip()
+            counts[current] = counts.get(current, 0) + 1
+            body = []
+        else:
+            body.append(line)
+    flush()
+    return sections, counts
+
+
+def sections_of(text: str) -> dict[str, str]:
+    """按 `## 标题` 切节，返回 {标题: 正文}（口径见 _parse_sections）。"""
+    return _parse_sections(text)[0]
 
 
 def validate_record_text(text: str, label: str) -> list[str]:
     """严格校验一篇实验记录，返回问题清单（空 = 通过）。"""
     problems: list[str] = []
-    sections = sections_of(text)
+    sections, counts = _parse_sections(text)
     for name in REQUIRED_SECTIONS:
+        if counts.get(name, 0) > 1:
+            problems.append(
+                f"{label}：必填节「{name}」重复出现 {counts[name]} 次，"
+                "合并为一节（后一份不得掩盖前一份的占位/空缺）")
         body = sections.get(name)
         if body is None:
             problems.append(f"{label}：缺必填节「{name}」")
@@ -388,10 +446,12 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     if not template.exists():
         problems.append("缺失文件：templates/实验记录模板.md")
     elif template in texts:
-        t_sections = sections_of(texts[template])
+        t_sections, t_counts = _parse_sections(texts[template])
         for name in REQUIRED_SECTIONS:
             if name not in t_sections:
                 problems.append(f"模板缺必填节「{name}」")
+            elif t_counts.get(name, 0) > 1:
+                problems.append(f"模板必填节「{name}」重复出现 {t_counts[name]} 次")
     # 模板非 UTF-8 时编码错误已报，不连带误报缺全部必填节。
 
     for md_file in md_files:
