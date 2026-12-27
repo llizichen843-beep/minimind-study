@@ -387,5 +387,15 @@ class CheckRecordsConfigsTest(unittest.TestCase):
             self.assertTrue(any("不是合法 JSON" in p for p in problems), problems)
 
 
+class LoadConfigNonUtf8Test(unittest.TestCase):
+    def test_non_utf8_config_reported_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.json"
+            path.write_bytes(b'{"name": "\xff"}')
+            data, problems = rex.load_config(path)
+            self.assertIsNone(data)
+            self.assertTrue(any("UTF-8" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -175,6 +175,9 @@ def load_config(path: Path) -> tuple[dict | None, list[str]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, [f"配置文件不存在：{path}"]
+    except UnicodeDecodeError as exc:
+        return None, [f"配置文件不是 UTF-8 编码：{path}（{exc}），"
+                      "请转码为 UTF-8 后再运行"]
     except json.JSONDecodeError as exc:
         return None, [f"配置文件不是合法 JSON：{path}（{exc}）"]
     return data, validate_config(data, label=str(path))

@@ -9,7 +9,8 @@
 记录格式（必填节等）由 check_records.py 校验。
 
 用法（仓库根目录）：python3 scripts/check_links.py
-退出码 0 = 全部通过；1 = 有断链或未索引的记录。
+退出码 0 = 全部通过；1 = 有断链、未索引的记录或非 UTF-8 编码文件
+（编码错误报进问题清单并继续查其余文件，不 traceback 崩溃）。
 只用标准库，无第三方依赖。
 """
 
@@ -67,8 +68,19 @@ def _clean_target(target: str) -> str | None:
     return unquote(target)
 
 
-def relative_links(md_file: Path) -> list[str]:
-    text = _strip_fenced_code(md_file.read_text(encoding="utf-8"))
+def _read_utf8(path: Path, label: str) -> tuple[str | None, str | None]:
+    """读 UTF-8 文本：非 UTF-8（如 GBK 存的中文）返回问题说明而非抛
+    UnicodeDecodeError——校验器须把编码错误报进问题清单并继续查其余
+    文件，traceback 崩溃会掩盖其他问题、也指不出是哪个文件。"""
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except UnicodeDecodeError as exc:
+        return None, (f"编码错误：{label} 不是 UTF-8 编码（{exc}），"
+                      "请转码为 UTF-8 后再校验")
+
+
+def _links_in_text(text: str) -> list[str]:
+    text = _strip_fenced_code(text)
     definitions: dict[str, str] = {}
     for label, target in REF_DEF_RE.findall(text):
         if not label.startswith("^"):
@@ -98,6 +110,12 @@ def relative_links(md_file: Path) -> list[str]:
     return links
 
 
+def relative_links(md_file: Path) -> list[str]:
+    """单文件相对链接；非 UTF-8 时抛 UnicodeDecodeError（check_all 走
+    _read_utf8 把它报成问题清单，不在此静默放行成无链接）。"""
+    return _links_in_text(md_file.read_text(encoding="utf-8"))
+
+
 def markdown_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
@@ -120,9 +138,11 @@ def link_problem(root: Path, md_file: Path, link: str) -> str | None:
     return None
 
 
-def indexed_targets(root: Path, index: Path) -> set[Path]:
+def indexed_targets(root: Path, index: Path,
+                    text: str | None = None) -> set[Path]:
     targets = set()
-    for link in relative_links(index):
+    links = _links_in_text(text) if text is not None else relative_links(index)
+    for link in links:
         if Path(link).is_absolute():
             continue
         resolved = (index.parent / link).resolve()
@@ -138,23 +158,30 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     docs = markdown_files(root / "docs")
     stats["docs"] = len(docs)
 
+    texts: dict[Path, str] = {}
     for md_file in [root / "README.md", *docs]:
         if not md_file.exists():
             problems.append(f"缺失文件：{md_file.relative_to(root)}")
             continue
-        for link in relative_links(md_file):
+        text, problem = _read_utf8(md_file, str(md_file.relative_to(root)))
+        if problem is not None:
+            problems.append(problem)
+            continue
+        texts[md_file] = text
+        for link in _links_in_text(text):
             stats["links"] += 1
             problem = link_problem(root, md_file, link)
             if problem:
                 problems.append(problem)
 
-    if index.exists():
-        indexed = indexed_targets(root, index)
+    if not index.exists():
+        problems.append("缺失文件：docs/索引与结论汇总.md")
+    elif index in texts:
+        indexed = indexed_targets(root, index, texts[index])
         for doc in docs:
             if doc.resolve() != index.resolve() and doc.resolve() not in indexed:
                 problems.append(f"未被索引：{doc.relative_to(root)}")
-    else:
-        problems.append("缺失文件：docs/索引与结论汇总.md")
+    # 索引页非 UTF-8 时编码错误已报，无法判孤儿，不连带误报全仓未索引。
 
     return problems, stats
 

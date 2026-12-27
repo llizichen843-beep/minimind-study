@@ -191,5 +191,33 @@ class LinkParsingBoundaryTest(unittest.TestCase):
                 any("未被索引" in p and "大写后缀.MD" in p for p in problems), problems)
 
 
+class NonUtf8Test(unittest.TestCase):
+    """非 UTF-8 文档（如 GBK 存的中文）须报成问题清单，不得 traceback
+    崩溃并掩盖其他文件的问题；索引页本身读不了时不得误报全仓未索引。"""
+
+    def _repo(self, root: Path) -> None:
+        CheckLinksTest()._make_repo(root)
+
+    def test_non_utf8_doc_reported_and_other_problems_still_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "记录.md").write_bytes("# 记录\n".encode("gbk"))
+            (root / "README.md").write_text(
+                "# 仓库\n\n[坏链](docs/不存在.md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("UTF-8" in p and "docs/记录.md" in p for p in problems), problems)
+            self.assertTrue(any("断链" in p for p in problems), problems)
+
+    def test_non_utf8_index_reported_without_orphan_spam(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "索引与结论汇总.md").write_bytes("# 索引\n".encode("gbk"))
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("UTF-8" in p and "索引与结论汇总.md" in p for p in problems), problems)
+            self.assertFalse(any("未被索引" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     unittest.main()
