@@ -27,6 +27,8 @@
   templates/experiment-config.json 只查结构与类型、允许占位符（模板本身），
   缺失时由文档链接检查兜底拦截。
 - scripts/ 之下任意层级的 *.py 必须能通过 Python 语法解析。
+- 上述全部文件须为 UTF-8 编码：非 UTF-8（如 GBK）报进问题清单并继续
+  查其余文件，不 traceback 崩溃；索引/模板读不了时不连带误报未索引/缺节。
 - configs/、scripts/ 下的非 .json / 非 .py 文件（__pycache__ 除外）按孤儿
   文件拦截：未被任何校验覆盖的文件不许悄悄躺在仓库里，说明文档放 docs/。
 """
@@ -133,8 +135,19 @@ def _clean_target(target: str) -> str | None:
     return unquote(target)
 
 
-def relative_links(md_file: Path) -> list[str]:
-    text = _strip_fenced_code(md_file.read_text(encoding="utf-8"))
+def _read_utf8(path: Path, label: str) -> tuple[str | None, str | None]:
+    """读 UTF-8 文本：非 UTF-8（如 GBK 存的中文）返回问题说明而非抛
+    UnicodeDecodeError——校验器须把编码错误报进问题清单并继续查其余
+    文件，traceback 崩溃会掩盖其他问题、也指不出是哪个文件。"""
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except UnicodeDecodeError as exc:
+        return None, (f"编码错误：{label} 不是 UTF-8 编码（{exc}），"
+                      "请转码为 UTF-8 后再校验")
+
+
+def _links_in_text(text: str) -> list[str]:
+    text = _strip_fenced_code(text)
     definitions: dict[str, str] = {}
     for label, target in REF_DEF_RE.findall(text):
         if not label.startswith("^"):
@@ -164,6 +177,12 @@ def relative_links(md_file: Path) -> list[str]:
     return links
 
 
+def relative_links(md_file: Path) -> list[str]:
+    """单文件相对链接；非 UTF-8 时抛 UnicodeDecodeError（check_all 走
+    _read_utf8 把它报成问题清单，不在此静默放行成无链接）。"""
+    return _links_in_text(md_file.read_text(encoding="utf-8"))
+
+
 def markdown_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
@@ -186,9 +205,11 @@ def link_problem(root: Path, md_file: Path, link: str) -> str | None:
     return None
 
 
-def indexed_targets(root: Path, index: Path) -> set[Path]:
+def indexed_targets(root: Path, index: Path,
+                    text: str | None = None) -> set[Path]:
     targets = set()
-    for link in relative_links(index):
+    links = _links_in_text(text) if text is not None else relative_links(index)
+    for link in links:
         if Path(link).is_absolute():
             continue
         resolved = (index.parent / link).resolve()
@@ -227,10 +248,15 @@ def validate_record_text(text: str, label: str) -> list[str]:
     return problems
 
 
-def is_strict_record(path: Path, root: Path) -> bool:
+def is_strict_record(path: Path, root: Path, text: str | None = None) -> bool:
     if root / "docs" / "experiments" in path.parents:
         return True
-    head = path.read_text(encoding="utf-8")[:500]
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return False  # 编码错误由 check_all 的 _read_utf8 报进问题清单
+    head = text[:500]
     return STRICT_MARKER in head and "experiment-record-template" not in head
 
 
@@ -245,6 +271,10 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
             data = json.loads(config_template.read_text(encoding="utf-8"))
             problems += rex.validate_config(
                 data, label="templates/experiment-config.json", template=True)
+        except UnicodeDecodeError as exc:
+            problems.append(
+                f"编码错误：templates/experiment-config.json 不是 UTF-8 编码"
+                f"（{exc}），请转码为 UTF-8 后再校验")
         except json.JSONDecodeError as exc:
             problems.append(f"templates/experiment-config.json：不是合法 JSON（{exc}）")
 
@@ -263,6 +293,11 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
             stats["configs"] += 1
             try:
                 data = json.loads(entry.read_text(encoding="utf-8"))
+            except UnicodeDecodeError as exc:
+                problems.append(
+                    f"编码错误：{label} 不是 UTF-8 编码（{exc}），"
+                    "请转码为 UTF-8 后再校验")
+                continue
             except json.JSONDecodeError as exc:
                 problems.append(f"{label}：不是合法 JSON（{exc}）")
                 continue
@@ -305,6 +340,10 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
             stats["scripts"] += 1
             try:
                 ast.parse(entry.read_text(encoding="utf-8"), filename=str(entry))
+            except UnicodeDecodeError as exc:
+                problems.append(
+                    f"编码错误：{label} 不是 UTF-8 编码（{exc}），"
+                    "请转码为 UTF-8 后再校验")
             except SyntaxError as exc:
                 problems.append(f"{label}：Python 语法错误（{exc}）")
     return problems, stats
@@ -317,11 +356,17 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     md_files = [root / "README.md"]
     for sub in ("docs", "templates"):
         md_files += markdown_files(root / sub)
+    texts: dict[Path, str] = {}
     for md_file in md_files:
         if not md_file.exists():
             problems.append(f"缺失文件：{md_file.relative_to(root)}")
             continue
-        for link in relative_links(md_file):
+        text, problem = _read_utf8(md_file, str(md_file.relative_to(root)))
+        if problem is not None:
+            problems.append(problem)
+            continue
+        texts[md_file] = text
+        for link in _links_in_text(text):
             stats["links"] += 1
             problem = link_problem(root, md_file, link)
             if problem:
@@ -330,28 +375,32 @@ def check_all(root: Path) -> tuple[list[str], dict[str, int]]:
     index = root / "docs" / "索引与结论汇总.md"
     docs = markdown_files(root / "docs")
     stats["docs"] = len(docs)
-    if index.exists():
-        indexed = indexed_targets(root, index)
+    if not index.exists():
+        problems.append("缺失文件：docs/索引与结论汇总.md")
+    elif index in texts:
+        indexed = indexed_targets(root, index, texts[index])
         for doc in docs:
             if doc.resolve() != index.resolve() and doc.resolve() not in indexed:
                 problems.append(f"未被索引：{doc.relative_to(root)}")
-    else:
-        problems.append("缺失文件：docs/索引与结论汇总.md")
+    # 索引页非 UTF-8 时编码错误已报，无法判孤儿，不连带误报全仓未索引。
 
     template = root / "templates" / "实验记录模板.md"
-    if template.exists():
-        t_sections = sections_of(template.read_text(encoding="utf-8"))
+    if not template.exists():
+        problems.append("缺失文件：templates/实验记录模板.md")
+    elif template in texts:
+        t_sections = sections_of(texts[template])
         for name in REQUIRED_SECTIONS:
             if name not in t_sections:
                 problems.append(f"模板缺必填节「{name}」")
-    else:
-        problems.append("缺失文件：templates/实验记录模板.md")
+    # 模板非 UTF-8 时编码错误已报，不连带误报缺全部必填节。
 
     for md_file in md_files:
-        if md_file.exists() and md_file != template and is_strict_record(md_file, root):
+        text = texts.get(md_file)
+        if text is not None and md_file != template \
+                and is_strict_record(md_file, root, text):
             stats["strict"] += 1
             label = str(md_file.relative_to(root))
-            problems += validate_record_text(md_file.read_text(encoding="utf-8"), label)
+            problems += validate_record_text(text, label)
 
     config_problems, config_stats = check_configs_and_scripts(root)
     problems += config_problems
@@ -367,7 +416,12 @@ def legacy_report(root: Path) -> list[str]:
         if not path.exists():
             lines.append(f"  {name}：文件缺失")
             continue
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            lines.append(
+                f"  {name}：不是 UTF-8 编码，无法审计（{exc}），请转码为 UTF-8")
+            continue
         missing = [f for f, rx in LEGACY_FIELDS.items() if not rx.search(text)]
         lines.append(f"  {name}：待补/未显式记录 -> {'、'.join(missing) if missing else '无'}")
     return lines

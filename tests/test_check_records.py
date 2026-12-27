@@ -400,5 +400,48 @@ class LinkBoundaryParityTest(unittest.TestCase):
             self.assertTrue(any("缺必填节" in p for p in problems), problems)
 
 
+class NonUtf8Test(unittest.TestCase):
+    """非 UTF-8 文件须报成问题清单，不得 traceback 崩溃：文档、索引、
+    模板、配置 JSON、脚本 .py、旧记录审计同口径，且一处坏不掩盖其余。"""
+
+    def _repo(self, root: Path) -> None:
+        CheckAllTest()._make_repo(root)
+
+    def test_non_utf8_doc_config_and_script_all_reported_in_one_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "记录.md").write_bytes("# 记录\n".encode("gbk"))
+            (root / "configs").mkdir(); (root / "scripts").mkdir()
+            (root / "configs" / "bad.json").write_bytes(b'{"name": "\xff"}')
+            (root / "scripts" / "bad.py").write_bytes("# 中文注释\n".encode("gbk"))
+            problems, stats = cr.check_all(root)
+            for label in ("docs/记录.md", "configs/bad.json", "scripts/bad.py"):
+                self.assertTrue(
+                    any("UTF-8" in p and label in p for p in problems), problems)
+            self.assertEqual((stats["configs"], stats["scripts"]), (1, 1))
+
+    def test_non_utf8_index_and_templates_reported_without_spam(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "索引与结论汇总.md").write_bytes("# 索引\n".encode("gbk"))
+            (root / "templates" / "实验记录模板.md").write_bytes("# 模板\n".encode("gbk"))
+            (root / "templates" / "experiment-config.json").write_bytes(b'{"name": "\xff"}')
+            problems, _ = cr.check_all(root)
+            for label in ("索引与结论汇总.md", "实验记录模板.md", "experiment-config.json"):
+                self.assertTrue(
+                    any("UTF-8" in p and label in p for p in problems), problems)
+            # 索引读不了无法判孤儿、模板读不了无法判缺节：不得连带误报刷屏。
+            self.assertFalse(any("未被索引" in p for p in problems), problems)
+            self.assertFalse(any("模板缺必填节" in p for p in problems), problems)
+
+    def test_non_utf8_legacy_record_reported_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "SFT对照实验.md").write_bytes("# 旧记录\n".encode("gbk"))
+            lines = cr.legacy_report(root)
+            self.assertTrue(
+                any("SFT对照实验.md" in line and "UTF-8" in line for line in lines), lines)
+
+
 if __name__ == "__main__":
     unittest.main()
