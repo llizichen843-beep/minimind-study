@@ -37,7 +37,10 @@ SCHEMA_VERSION = 1
 PLACEHOLDER_RE = re.compile(r"<[^>\n]{1,60}>|TODO|待填写|XXX")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
-TOKEN_RE = re.compile(r"\{([a-z_]+)\}")
+# {word} 形式一律按替换 token 看待（文档口径）：含数字/大写/连字符的
+# 变体（{seed1}、{Seed}、{output-dir}）多半是已知 token 的笔误，旧
+# 正则只认 [a-z_] 会让它们逃过未知 token 校验、原样传给命令静默出错。
+TOKEN_RE = re.compile(r"\{([A-Za-z0-9_-]+)\}")
 KNOWN_TOKENS = {"seed", "output_dir", "config_dir", "run_name"}
 
 REQUIRED_KEYS = {
