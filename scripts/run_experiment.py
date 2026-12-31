@@ -62,6 +62,13 @@ def _placeholder_hits(value, where: str, problems: list[str]) -> None:
             _placeholder_hits(item, f"{where}[{i}]", problems)
     elif isinstance(value, dict):
         for key, item in value.items():
+            # 键名也要查：init 模板的 hyperparameters 占位就在键名
+            # （"<参数名>"），只填实值、漏改键名不得放行。
+            if isinstance(key, str):
+                hit = PLACEHOLDER_RE.search(key)
+                if hit:
+                    problems.append(
+                        f"{where}：键名仍有占位符 {hit.group(0)!r}，填实后再运行")
             _placeholder_hits(item, f"{where}.{key}", problems)
 
 
