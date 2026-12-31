@@ -219,5 +219,24 @@ class NonUtf8Test(unittest.TestCase):
             self.assertFalse(any("未被索引" in p for p in problems), problems)
 
 
+class BalancedParenLinkTest(unittest.TestCase):
+    """内联链接目标含平衡括号（file(1).md）须被查到：旧正则整条漏检，
+    指向不存在文件的断链会静默放行。"""
+
+    def test_broken_paren_link_reported_and_existing_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); CheckLinksTest()._make_repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[记录](docs/记录(1).md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("断链" in p for p in problems), problems)
+            (root / "docs" / "记录(1).md").write_text("# 记录\n", encoding="utf-8")
+            (root / "docs" / "索引与结论汇总.md").write_text(
+                "# 索引\n\n- [记录](记录.md)\n- [子](experiments/子目录记录.md)\n"
+                "- [带括号](记录(1).md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()
