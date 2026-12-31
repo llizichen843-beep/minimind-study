@@ -101,6 +101,19 @@ class ValidateConfigTest(unittest.TestCase):
         problems = rex.validate_config(config, "bad.json")
         self.assertTrue(any("占位符" in p for p in problems), problems)
 
+    def test_placeholder_in_dict_key_blocked(self):
+        # init 模板的 hyperparameters 占位在键名（"<参数名>"）：只把值填实、
+        # 忘了改键名时也须拦截，嵌套对象同理；模板模式仍允许占位。
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["hyperparameters"] = {"<参数名>": 0.001}
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+        config["hyperparameters"] = {"optimizer": {"TODO_lr": 0.001}}
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("占位符" in p for p in problems), problems)
+        self.assertEqual(
+            rex.validate_config(rex.TEMPLATE_CONFIG, "tpl.json", template=True), [])
+
 
 class RunExperimentTest(unittest.TestCase):
     def setUp(self):
