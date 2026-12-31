@@ -88,6 +88,17 @@ class ValidateConfigTest(unittest.TestCase):
         problems = rex.validate_config(config, "bad.json")
         self.assertTrue(any("未知替换 token" in p for p in problems), problems)
 
+    def test_unknown_token_variants_blocked(self):
+        # 已知 token 的笔误变体（带数字/大写/连字符）不得逃过校验
+        # 原样传给命令；旧正则只认 [a-z_] 时三者全部静默放行。
+        for variant in ("{seed1}", "{Seed}", "{output-dir}"):
+            config = copy.deepcopy(GOOD_CONFIG)
+            config["command"] = ["python3", "train.py", variant]
+            problems = rex.validate_config(config, "bad.json")
+            self.assertTrue(
+                any("未知替换 token" in p for p in problems),
+                (variant, problems))
+
     def test_bad_upstream_commit_blocked_null_allowed(self):
         config = copy.deepcopy(GOOD_CONFIG)
         config["upstream"]["commit"] = "not-a-sha!"
