@@ -8,6 +8,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -98,6 +99,22 @@ class ValidateConfigTest(unittest.TestCase):
             self.assertTrue(
                 any("未知替换 token" in p for p in problems),
                 (variant, problems))
+
+    def test_non_finite_numbers_blocked(self):
+        # Python json 默认接受 NaN/Infinity/-Infinity（非标准 JSON），
+        # 且 1e999 这类溢出字面量解析为 inf：NaN 的 timeout 比较恒假、
+        # Infinity 等于静默取消超时，超参数 NaN 还会让 manifest 写出
+        # 非法 JSON。非有限数无论出现在哪一层都须拦截。
+        for bad in (math.nan, math.inf, -math.inf):
+            config = dict(GOOD_CONFIG, timeout_seconds=bad)
+            problems = rex.validate_config(config, "bad.json")
+            self.assertTrue(any("非有限" in p for p in problems), (bad, problems))
+        config = copy.deepcopy(GOOD_CONFIG)
+        config["hyperparameters"] = {"lr": math.nan}
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("非有限" in p for p in problems), problems)
+        config = dict(GOOD_CONFIG, timeout_seconds=60.5)
+        self.assertEqual(rex.validate_config(config, "ok.json"), [])
 
     def test_bad_upstream_commit_blocked_null_allowed(self):
         config = copy.deepcopy(GOOD_CONFIG)

@@ -23,6 +23,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -73,6 +74,22 @@ def _placeholder_hits(value, where: str, problems: list[str]) -> None:
                     problems.append(
                         f"{where}：键名仍有占位符 {hit.group(0)!r}，填实后再运行")
             _placeholder_hits(item, f"{where}.{key}", problems)
+
+
+def _non_finite_hits(value, where: str, problems: list[str]) -> None:
+    """拦截 NaN/Infinity：Python json 默认接受这三个非标准常量，
+    1e999 之类溢出字面量也解析为 inf。NaN 的 timeout 比较恒假会
+    静默放行、Infinity 等于取消超时，超参数里的 NaN 还会让
+    manifest 写出其他工具读不了的非法 JSON，故任意层级一律拦截。"""
+    if isinstance(value, float) and not math.isfinite(value):
+        problems.append(f"{where}：非有限数 {value!r} 不是合法 JSON 数值，"
+                        "改有限数（无超时/未知用 null，不写 NaN/Infinity）")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _non_finite_hits(item, f"{where}[{i}]", problems)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _non_finite_hits(item, f"{where}.{key}", problems)
 
 
 def _is_str_list(value) -> bool:
@@ -175,6 +192,7 @@ def validate_config(data, label: str = "config", template: bool = False) -> list
             elif token == "seed" and seed is None:
                 problems.append(f"{label}：seed 为 null，不能使用 {{seed}}")
 
+    _non_finite_hits(data, label, problems)
     if not template:
         _placeholder_hits(data, label, problems)
     return problems
