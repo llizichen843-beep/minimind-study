@@ -97,6 +97,49 @@ class LinkParsingBoundaryTest(unittest.TestCase):
             self.assertEqual(problems, [])
             self.assertEqual(stats["docs"], 3)
 
+    def test_broken_html_link_and_img_blocked(self):
+        # 原生 HTML 链接 GitHub 照样渲染，旧写法只认 Markdown 语法整条漏检。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "记录.md").write_text(
+                '# 记录\n\n<a href="不存在.md">坏链</a>\n'
+                "<img src='不存在.png'>\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("断链" in p and "不存在.md" in p for p in problems), problems)
+            self.assertTrue(
+                any("断链" in p and "不存在.png" in p for p in problems), problems)
+
+    def test_html_index_link_counts_and_external_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "索引与结论汇总.md").write_text(
+                "# 索引\n\n"
+                '- <a href="记录.md">记录</a>\n'
+                '- <A HREF = "experiments/子目录记录.md">子目录记录</A>\n'
+                '- <a href="https://example.com/x.md">外链</a>\n'
+                '- <img src="data:image/png;base64,AAAA">\n'
+                '- `<a href="示例.md">代码示例不查</a>`\n',
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_query_string_and_html_entity_targets_pass(self):
+        # ?plain=1 是 GitHub 的渲染参数、&amp; 是实体写法，
+        # 都应按文件部分判存，不得误报断链。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "docs" / "a&b.md").write_text("# 实体名\n", encoding="utf-8")
+            (root / "docs" / "索引与结论汇总.md").write_text(
+                "# 索引\n\n"
+                "- [记录](记录.md?plain=1)\n"
+                "- [子目录记录](experiments/子目录记录.md?plain=1#L1)\n"
+                "- [实体名](a&amp;b.md)\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
     def test_reference_style_index_links_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self._repo(root)

@@ -531,5 +531,15 @@ class NonUtf8Test(unittest.TestCase):
                 any("SFT对照实验.md" in line and "UTF-8" in line for line in lines), lines)
 
 
+class HtmlLinkParityTest(unittest.TestCase):
+    """与 check_links.py 保持同一链接口径：HTML 相对链接同样查，
+    查询串按文件部分判存。"""
+
+    def test_html_links_and_query_string(self):
+        text = ('<a href="记录.md?plain=1">记录</a> '
+                "<img src='图.png'> [外链](https://example.com)")
+        self.assertEqual(cr._links_in_text(text), ["记录.md", "图.png"])
+
+
 if __name__ == "__main__":
     unittest.main()
