@@ -365,6 +365,21 @@ class ConfigsScriptsSubdirTest(unittest.TestCase):
             self.assertEqual(stats["configs"], 1)
             self.assertTrue(any("configs/sft/2026/bad.json" in p and "JSON" in p for p in problems), problems)
 
+    def test_config_duplicate_json_key_blocked(self):
+        # 与 run_experiment 同口径：seed 写两遍不得靠后值静默覆盖放行。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self._repo(root)
+            (root / "configs").mkdir()
+            text = json.dumps(_valid_config(), ensure_ascii=False)
+            self.assertIn('"seed": 42', text)
+            (root / "configs" / "dup.json").write_text(
+                text.replace('"seed": 42', '"seed": 42, "seed": 43', 1),
+                encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(
+                any("configs/dup.json" in p and "重复键" in p
+                    and "'seed'" in p for p in problems), problems)
+
     def test_nested_config_placeholder_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self._repo(root)

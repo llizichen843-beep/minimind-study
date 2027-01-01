@@ -26,7 +26,8 @@
   如实列出，待补信息不替作者编造。
 - configs/ 之下任意层级的 *.json 实验配置按 run_experiment 的 schema 严格校验
   （必填、类型、占位符拦截、未知字段、seed 与 {token} 规则），子目录配置
-  不得逃逸；配置 name 全仓不得重名（跨子目录亦然，防运行记录混淆）；
+  不得逃逸；JSON 重复键（任意层级）拦截，防后值静默覆盖前值；配置 name
+  全仓不得重名（跨子目录亦然，防运行记录混淆）；
   command 中引用的 .py 脚本须按 cwd（相对配置目录）解析存在，断引用拦截；
   templates/experiment-config.json 只查结构与类型、允许占位符（模板本身），
   缺失时由文档链接检查兜底拦截。
@@ -350,9 +351,12 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
     config_template = root / "templates" / "experiment-config.json"
     if config_template.exists():
         try:
-            data = json.loads(config_template.read_text(encoding="utf-8"))
+            data = rex.loads_json_no_duplicate_keys(
+                config_template.read_text(encoding="utf-8"))
             problems += rex.validate_config(
                 data, label="templates/experiment-config.json", template=True)
+        except rex.DuplicateJsonKeyError as exc:
+            problems.append(f"templates/experiment-config.json：{exc}")
         except UnicodeDecodeError as exc:
             problems.append(
                 f"编码错误：templates/experiment-config.json 不是 UTF-8 编码"
@@ -374,7 +378,11 @@ def check_configs_and_scripts(root: Path) -> tuple[list[str], dict[str, int]]:
                 continue
             stats["configs"] += 1
             try:
-                data = json.loads(entry.read_text(encoding="utf-8"))
+                data = rex.loads_json_no_duplicate_keys(
+                    entry.read_text(encoding="utf-8"))
+            except rex.DuplicateJsonKeyError as exc:
+                problems.append(f"{label}：{exc}")
+                continue
             except UnicodeDecodeError as exc:
                 problems.append(
                     f"编码错误：{label} 不是 UTF-8 编码（{exc}），"
