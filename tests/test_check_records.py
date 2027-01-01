@@ -222,6 +222,21 @@ class CheckAllTest(unittest.TestCase):
             self.assertTrue(
                 any("断链" in p and "不存在.md" in p for p in problems), problems)
 
+    def test_nested_bracket_link_text_broken_blocked(self):
+        # 与 check_links 同口径：链接文字含嵌套方括号时外层断链
+        # 不得漏检，图片套链接的内层图片同样照查。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make_repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[见 [记录]](docs/不存在.md) "
+                "[![图](docs/图.png)](docs/也不存在.md)\n",
+                encoding="utf-8")
+            problems, _ = cr.check_all(root)
+            self.assertTrue(any("不存在.md" in p for p in problems), problems)
+            self.assertTrue(any("也不存在.md" in p for p in problems), problems)
+            self.assertTrue(any("图.png" in p for p in problems), problems)
+
     def test_unindexed_doc_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
