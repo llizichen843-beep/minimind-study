@@ -238,5 +238,39 @@ class BalancedParenLinkTest(unittest.TestCase):
             self.assertEqual(problems, [])
 
 
+class NestedBracketLinkTextTest(unittest.TestCase):
+    """链接文字含一层嵌套方括号（[见 [记录]](...)、图片套链接
+    [![图](图.png)](页.md)）须被查到：旧正则 [^\\]]* 整条漏检，
+    外层断链静默放行；嵌套图片也不得因外层匹配被吞掉。"""
+
+    def test_nested_bracket_text_broken_blocked_and_existing_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); CheckLinksTest()._make_repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[见 [记录]](docs/不存在.md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(
+                any("断链" in p and "不存在.md" in p for p in problems), problems)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[见 [记录]](docs/记录.md)\n", encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+    def test_image_inside_link_both_targets_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); CheckLinksTest()._make_repo(root)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[![图](docs/图.png)](docs/不存在.md)\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertTrue(any("图.png" in p for p in problems), problems)
+            self.assertTrue(any("不存在.md" in p for p in problems), problems)
+            (root / "README.md").write_text(
+                "# 仓库\n\n[![图](docs/记录.md)](docs/索引与结论汇总.md)\n",
+                encoding="utf-8")
+            problems, _ = cl.check_all(root)
+            self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()

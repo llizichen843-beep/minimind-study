@@ -37,12 +37,17 @@ REF_DEF_RE = re.compile(
     r"^ {0,3}\[([^\]]+)\]:\s*(<[^<>\n]*>|\S+)"
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$", re.M)
 # 裸目标允许一层平衡括号（file(1).md 是合法文件名）；旧写法 [^\s()]+ 遇括号
-# 整条链接匹配失败、断链静默漏检。
+# 整条链接匹配失败、断链静默漏检。链接文字同理允许一层嵌套方括号
+# （[见 [记录]](...)、图片套链接 [![图](图.png)](页.md)）：旧写法
+# [^\]]* 遇嵌套 ] 整条匹配失败，外层断链静默漏检；嵌套在文字里的
+# 图片/链接另行递归查（见 _links_in_text），不得因外层匹配被吞掉。
+_LINK_TEXT = r"(?:[^\[\]]|\[[^\[\]]*\])*"
 LINK_TOKEN_RE = re.compile(
-    r"!?\[[^\]]*\]\(\s*(?P<inline><[^<>\n]*>|(?:[^\s()]+|\([^\s()]*\))+)"
+    r"!?\[(?P<inline_text>" + _LINK_TEXT + r")\]\(\s*"
+    r"(?P<inline><[^<>\n]*>|(?:[^\s()]+|\([^\s()]*\))+)"
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
-    r"|!?\[(?P<ref_text>[^\]]*)\]\[(?P<ref_label>[^\]]*)\]"
-    r"|!?\[(?P<shortcut>[^\]]+)\]")
+    r"|!?\[(?P<ref_text>" + _LINK_TEXT + r")\]\[(?P<ref_label>[^\]]*)\]"
+    r"|!?\[(?P<shortcut>(?:[^\[\]]|\[[^\[\]]*\])+)\]")
 
 
 def _strip_fenced_code(text: str) -> str:
@@ -81,9 +86,10 @@ def _read_utf8(path: Path, label: str) -> tuple[str | None, str | None]:
                       "请转码为 UTF-8 后再校验")
 
 
-def _links_in_text(text: str) -> list[str]:
+def _links_in_text(text: str,
+                   _definitions: dict[str, str] | None = None) -> list[str]:
     text = _strip_fenced_code(text)
-    definitions: dict[str, str] = {}
+    definitions: dict[str, str] = dict(_definitions) if _definitions else {}
     for label, target in REF_DEF_RE.findall(text):
         if not label.startswith("^"):
             # 同名定义首条生效，后写的不得覆盖（见上方口径说明）。
@@ -94,21 +100,24 @@ def _links_in_text(text: str) -> list[str]:
     for match in LINK_TOKEN_RE.finditer(text):
         if match.group("inline") is not None:
             target = match.group("inline")
+            text_part = match.group("inline_text")
         elif match.group("ref_label") is not None:
             label = match.group("ref_label") or match.group("ref_text")
             target = definitions.get(" ".join(label.split()).casefold())
-            if target is None:
-                continue  # 无定义的引用不是链接（渲染为原文）
+            text_part = match.group("ref_text")
         else:
             label = match.group("shortcut")
-            if label.startswith("^"):
-                continue
-            target = definitions.get(" ".join(label.split()).casefold())
-            if target is None:
-                continue
-        cleaned = _clean_target(target)
-        if cleaned is not None:
-            links.append(cleaned)
+            target = None if label.startswith("^") else definitions.get(
+                " ".join(label.split()).casefold())
+            text_part = label
+        # 无定义的引用/快捷方式不是链接（渲染为原文），但文字里嵌套的
+        # 图片/链接仍会渲染，照查；外层目标是 scheme/锚点时同理。
+        if target is not None:
+            cleaned = _clean_target(target)
+            if cleaned is not None:
+                links.append(cleaned)
+        if "[" in text_part:
+            links.extend(_links_in_text(text_part, definitions))
     return links
 
 
