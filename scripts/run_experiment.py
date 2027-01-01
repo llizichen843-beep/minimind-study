@@ -198,9 +198,30 @@ def validate_config(data, label: str = "config", template: bool = False) -> list
     return problems
 
 
+class DuplicateJsonKeyError(ValueError):
+    """JSON 对象里同一键出现两次（任意层级）。"""
+
+
+def loads_json_no_duplicate_keys(text: str):
+    """解析 JSON 并拦截重复键：json 默认静默以后值覆盖前值，
+    配置里写两遍 seed / 超参数时前一份意图无声消失、manifest 只记
+    后值，复现时无从察觉；不同解析器对重复键取舍还不一致，故一律
+    报错让作者删到只剩一份。check_records 的配置校验共用此口径。"""
+    def _no_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise DuplicateJsonKeyError(
+                    f"JSON 重复键 {key!r}（同一对象里出现两次，"
+                    "删到只剩一份，防后值静默覆盖前值）")
+            obj[key] = value
+        return obj
+    return json.loads(text, object_pairs_hook=_no_duplicates)
+
+
 def load_config(path: Path) -> tuple[dict | None, list[str]]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = loads_json_no_duplicate_keys(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, [f"配置文件不存在：{path}"]
     except OSError as exc:
@@ -211,6 +232,8 @@ def load_config(path: Path) -> tuple[dict | None, list[str]]:
     except UnicodeDecodeError as exc:
         return None, [f"配置文件不是 UTF-8 编码：{path}（{exc}），"
                       "请转码为 UTF-8 后再运行"]
+    except DuplicateJsonKeyError as exc:
+        return None, [f"配置文件有重复键：{path}（{exc}）"]
     except json.JSONDecodeError as exc:
         return None, [f"配置文件不是合法 JSON：{path}（{exc}）"]
     return data, validate_config(data, label=str(path))
@@ -701,8 +724,10 @@ def cmd_compare(args) -> int:
     manifests = []
     for arg in (args.manifest_a, args.manifest_b):
         try:
-            data = json.loads(Path(arg).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            data = loads_json_no_duplicate_keys(
+                Path(arg).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, DuplicateJsonKeyError,
+                json.JSONDecodeError) as exc:
             print(f"无法读取清单 {arg}：{exc}")
             return 2
         if not isinstance(data, dict):

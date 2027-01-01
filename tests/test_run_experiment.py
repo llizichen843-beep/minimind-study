@@ -458,5 +458,52 @@ class LoadConfigNonUtf8Test(unittest.TestCase):
             self.assertTrue(any("UTF-8" in p for p in problems), problems)
 
 
+class DuplicateJsonKeyTest(unittest.TestCase):
+    """JSON 重复键：json 默认静默以后值覆盖前值，seed 写两遍时
+    前一份意图无声消失、校验却放行，须在解析层拦截（任意层级）。"""
+
+    def _config_text(self, old: str, new: str) -> str:
+        text = json.dumps(GOOD_CONFIG, ensure_ascii=False)
+        self.assertIn(old, text)
+        return text.replace(old, new, 1)
+
+    def test_duplicate_top_level_seed_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dup.json"
+            path.write_text(
+                self._config_text('"seed": 42', '"seed": 42, "seed": 43'),
+                encoding="utf-8")
+            data, problems = rex.load_config(path)
+            self.assertIsNone(data)
+            self.assertTrue(
+                any("重复键" in p and "'seed'" in p for p in problems),
+                problems)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    rex.main(["validate", "--config", str(path)]), 2)
+
+    def test_duplicate_nested_hyperparameter_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dup.json"
+            path.write_text(
+                self._config_text(
+                    '"batch_size": 8', '"batch_size": 8, "batch_size": 16'),
+                encoding="utf-8")
+            data, problems = rex.load_config(path)
+            self.assertIsNone(data)
+            self.assertTrue(
+                any("重复键" in p and "'batch_size'" in p for p in problems),
+                problems)
+
+    def test_duplicate_key_manifest_compare_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text('{"exit_code": 0, "exit_code": 1}',
+                            encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    rex.main(["compare", str(path), str(path)]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
