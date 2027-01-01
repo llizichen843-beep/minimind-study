@@ -201,6 +201,14 @@ class RunExperimentTest(unittest.TestCase):
         self.assertEqual(self._main(["run", "--config", str(self.config_path),
                                      "--output-dir", str(out_dir)]), 2)
 
+    def test_run_refuses_output_dir_that_is_a_file(self):
+        blocker = self.root / "runs" / "blocker"
+        blocker.parent.mkdir(parents=True)
+        blocker.write_text("not a directory", encoding="utf-8")
+        self.assertEqual(self._main(["run", "--config", str(self.config_path),
+                                     "--output-dir", str(blocker)]), 2)
+        self.assertEqual(blocker.read_text(encoding="utf-8"), "not a directory")
+
     def test_failed_command_propagates_exit_code_and_manifest(self):
         config = copy.deepcopy(GOOD_CONFIG)
         config["command"] = ["python3", "-c", "raise SystemExit(7)"]

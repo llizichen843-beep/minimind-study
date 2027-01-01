@@ -539,6 +539,9 @@ def cmd_run(args) -> int:
         _print_problems(problems)
         return 2
     output_dir = Path(plan["output_dir"])
+    if output_dir.exists() and not output_dir.is_dir():
+        print(f"输出路径已存在且不是目录，拒绝覆盖：{output_dir}")
+        return 2
     if output_dir.exists() and any(output_dir.iterdir()):
         print(f"输出目录已存在且非空，拒绝覆盖：{output_dir}")
         return 2
