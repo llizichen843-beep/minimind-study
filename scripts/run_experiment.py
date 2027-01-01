@@ -126,8 +126,13 @@ def validate_config(data, label: str = "config", template: bool = False) -> list
         problems.append(f"{label}：command 必须是非空 argv 字符串数组（不经 shell）")
 
     seed = data.get("seed")
-    if seed is not None and (not isinstance(seed, int) or isinstance(seed, bool) or seed < 0):
-        problems.append(f"{label}：seed 须为非负整数或 null")
+    # 上限与 PYTHONHASHSEED 对齐：cmd_run 把 seed 原样写入该环境变量，
+    # 超过 4294967295（2**32-1）时子进程 Python 在启动期 fatal 退出，
+    # 配置却已通过校验、manifest 只记一次无谓的 failed，故在此拦截。
+    if seed is not None and (not isinstance(seed, int) or isinstance(seed, bool)
+                              or seed < 0 or seed > 4294967295):
+        problems.append(f"{label}：seed 须为 0-4294967295 的整数或 null"
+                        "（上限为 PYTHONHASHSEED 可接受的最大值）")
     if seed is None and not (isinstance(data.get("seed_note"), str) and data["seed_note"].strip()):
         problems.append(f"{label}：seed 为 null 时必须写 seed_note（无随机性理由，或种子待补说明）")
 
