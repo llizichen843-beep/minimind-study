@@ -203,6 +203,11 @@ def load_config(path: Path) -> tuple[dict | None, list[str]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, [f"配置文件不存在：{path}"]
+    except OSError as exc:
+        # --config 指向目录（IsADirectoryError）、无读权限等同样是
+        # 用户输入错误，报校验失败（退出码 2），不抛 traceback。
+        return None, [f"配置文件无法读取：{path}（{exc}），"
+                      "请确认它是一个可读的 JSON 文件"]
     except UnicodeDecodeError as exc:
         return None, [f"配置文件不是 UTF-8 编码：{path}（{exc}），"
                       "请转码为 UTF-8 后再运行"]
