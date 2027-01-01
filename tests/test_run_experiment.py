@@ -429,6 +429,18 @@ class CheckRecordsConfigsTest(unittest.TestCase):
 
 
 class LoadConfigNonUtf8Test(unittest.TestCase):
+    def test_config_path_is_directory_reported_not_crash(self):
+        # --config 指向目录时 read_text 抛 IsADirectoryError（OSError）：
+        # 旧代码只捕获 FileNotFoundError，会抛 traceback 且退出码为 1；
+        # 应与不存在/非 UTF-8 一样报校验失败（退出码 2）。
+        with tempfile.TemporaryDirectory() as tmp:
+            data, problems = rex.load_config(Path(tmp))
+            self.assertIsNone(data)
+            self.assertTrue(any("无法读取" in p for p in problems), problems)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    rex.main(["validate", "--config", tmp]), 2)
+
     def test_non_utf8_config_reported_not_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.json"
