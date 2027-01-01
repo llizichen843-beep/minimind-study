@@ -78,6 +78,17 @@ class ValidateConfigTest(unittest.TestCase):
         problems = rex.validate_config(config, "bad.json")
         self.assertTrue(any("seed_note" in p for p in problems), problems)
 
+    def test_seed_above_pythonhashseed_max_blocked(self):
+        # cmd_run 把 seed 原样写入 PYTHONHASHSEED，其上限是
+        # 4294967295；旧校验只查非负，seed=4294967296 校验通过，
+        # run 时子进程 Python 启动期 fatal 退出、manifest 记 failed。
+        config = dict(GOOD_CONFIG, seed=4294967296)
+        problems = rex.validate_config(config, "bad.json")
+        self.assertTrue(any("PYTHONHASHSEED" in p for p in problems), problems)
+        # 上限本身合法，不得误拦。
+        config = dict(GOOD_CONFIG, seed=4294967295)
+        self.assertEqual(rex.validate_config(config, "good.json"), [])
+
     def test_seed_token_with_null_seed_blocked(self):
         config = dict(GOOD_CONFIG, seed=None, seed_note="无随机性。")
         problems = rex.validate_config(config, "bad.json")
