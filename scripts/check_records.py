@@ -41,6 +41,7 @@ import ast
 import json
 import re
 import sys
+from html import unescape as html_unescape
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -100,6 +101,9 @@ LEGACY_FIELDS = {
 #   第一条（CommonMark 规则），后写的同名定义不生效、不得掩盖首条断链；
 #   脚注 [^1] 不算链接；
 # - 带 scheme 的目标（https:、mailto:、tel: 等）与协议相对 //、纯锚点 # 不查；
+# - 原生 HTML 的 <a href> / <img src> 等相对目标同样查（GitHub 照样渲染，
+#   旧写法只认 Markdown 语法，HTML 断链整条漏检）；目标带 ?plain=1 等
+#   查询串或 #锚点 时按文件部分判存，&amp; 等实体先解码；
 # - 文档发现按后缀大小写不敏感（.md / .MD / .markdown 都算，GitHub 均渲染）。
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*(.*)$")
@@ -119,6 +123,10 @@ LINK_TOKEN_RE = re.compile(
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
     r"|!?\[(?P<ref_text>" + _LINK_TEXT + r")\]\[(?P<ref_label>[^\]]*)\]"
     r"|!?\[(?P<shortcut>(?:[^\[\]]|\[[^\[\]]*\])+)\]")
+HTML_LINK_RE = re.compile(
+    r"<\s*(?:a|img|link|source|video|audio|iframe)\b[^>]*?"
+    r"\b(?:href|src)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))",
+    re.IGNORECASE)
 
 
 def _strip_fenced_code(text: str) -> str:
@@ -140,7 +148,7 @@ def _clean_target(target: str) -> str | None:
     target = target.strip()
     if target.startswith("<") and target.endswith(">"):
         target = target[1:-1].strip()
-    target = target.split("#", 1)[0]
+    target = html_unescape(target).split("#", 1)[0].split("?", 1)[0]
     if not target or target.startswith("//") or SCHEME_RE.match(target):
         return None
     return unquote(target)
@@ -189,6 +197,11 @@ def _links_in_text(text: str,
                 links.append(cleaned)
         if "[" in text_part:
             links.extend(_links_in_text(text_part, definitions))
+    for match in HTML_LINK_RE.finditer(text):
+        target = next(g for g in match.groups() if g is not None)
+        cleaned = _clean_target(target)
+        if cleaned is not None:
+            links.append(cleaned)
     return links
 
 
